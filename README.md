@@ -1,6 +1,5 @@
 # Календарь звонков
 
-
 [![hexlet-check](https://github.com/AntonUpro/ai-for-developers-project-386/actions/workflows/hexlet-check.yml/badge.svg)](https://github.com/AntonUpro/ai-for-developers-project-386/actions)
 
 Разработайте совместно с ИИ сервис для бронирования календаря
@@ -10,20 +9,49 @@
 
 ## Стек
 
-- Разное
+- **Контракт**: TypeSpec → OpenAPI 3.0 (`api/`), клиентский SDK — @hey-api/openapi-ts, серверные типы и валидация — oapi-codegen
+- **Бэкенд**: Go + chi, PostgreSQL (sqlc + pgx + goose — со следующих фич)
+- **Фронтенд**: Vue 3 + Vite + TypeScript (shadcn-vue — со следующих фич), Vitest, ESLint
+- **Окружение**: mise (версии, задачи, daemons), hk (git-хуки), Docker, GitHub Actions
+
+Структура: `api/` — спецификация и OpenAPI, `backend/` — Go-модуль, `frontend/` — Vue-приложение.
+Решения по стеку — `docs/adr/`, доменные термины — `GLOSSARY.md`, рабочие правила — `AGENTS.md`.
 
 ## Установка
 
-<!-- Опишите установку: клонирование, зависимости, переменные окружения -->
+Нужны [mise](https://mise.jdx.dev/) и Docker.
 
 ```bash
 git clone https://github.com/AntonUpro/ai-for-developers-project-386.git
 cd ai-for-developers-project-386
+mise install        # инструменты с версиями из mise.toml
+mise run install    # зависимости api, frontend, backend
+mise x -- hk install --mise  # git-хуки: проверки и Conventional Commits
 ```
 
 ## Использование
 
-<!-- Добавьте примеры запуска и запись asciinema — именно это смотрит работодатель -->
+```bash
+mise daemons start        # бэкенд :8080 и фронтенд :5173 фоном
+mise daemons logs         # логи, mise daemons stop — остановка
+```
+
+Либо в двух терминалах: `mise run dev:backend` и `mise run dev:frontend`.
+Фронтенд: http://localhost:5173 (проксирует `/api` на бэкенд), API: http://localhost:8080/api/health.
+
+```bash
+mise run check     # все проверки: линтеры, типы, тесты (как в CI)
+mise run generate  # перегенерация после изменения api/main.tsp
+mise run build     # фронтенд + Go-бинарь в bin/server
+docker compose up -d postgres  # локальная БД (для следующих фич)
+```
+
+Docker (один контейнер: API + статика фронтенда):
+
+```bash
+docker build -t calendar .
+docker run -p 8080:8080 calendar
+```
 
 ---
 
@@ -36,4 +64,4 @@ cd ai-for-developers-project-386
 
 ## О Хекслете
 
-[Хекслет](https://ru.hexlet.io/) — школа программирования: авторские программы обучения с практикой, поддержкой наставников и реальными проектами, которые остаются в резюме. Этот репозиторий — один из таких проектов.
+[Хекслет](https://ru.hexlet.io/) — школа программирования: авторские курсы, поддержка наставников и реальные проекты, которые остаются в резюме. Этот репозиторий — один из таких проектов.

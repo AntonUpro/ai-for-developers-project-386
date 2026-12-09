@@ -1,0 +1,17 @@
+{
+  "name": "@calendar/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "compile": "tsp compile main.tsp",
+    "generate:sdk": "openapi-ts --input ./openapi/openapi.yaml --output ../frontend/src/api --client @hey-api/client-fetch"
+  },
+  "devDependencies": {
+    "@hey-api/openapi-ts": "0.99.0",
+    "@typespec/compiler": "1.19.0",
+    "@typespec/http": "1.19.0",
+    "@typespec/openapi3": "1.19.0",
+    "typescript": "6.0.3"
+  }
+}

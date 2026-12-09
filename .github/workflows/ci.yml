@@ -1,0 +1,21 @@
+name: ci
+
+on:
+  push:
+    branches:
+      - '**'
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Ставит mise и инструменты с версиями из mise.toml
+      - uses: jdx/mise-action@v2
+
+      - name: Install dependencies
+        run: mise run install
+
+      - name: Lint, typecheck, test
+        run: mise run check

@@ -1,0 +1,81 @@
+[settings]
+# daemons (pitchfork) для фоновых dev-серверов
+experimental = true
+
+[tools]
+go = "1.26.8"
+node = "24.16.0"
+golangci-lint = "2.15.0"
+hk = "2.16.0"
+pitchfork = "2.38.0"
+
+[env]
+PORT = "8080"
+# Локальная PostgreSQL из docker-compose (для следующих шагов)
+DATABASE_URL = "postgres://calendar:calendar@localhost:5432/calendar?sslmode=disable"
+
+[tasks.install]
+description = "Установка зависимостей api, frontend и backend"
+run = [
+  "npm --prefix api ci --no-audit --no-fund",
+  "npm --prefix frontend ci --no-audit --no-fund",
+  "cd backend && go mod download",
+]
+
+[tasks.generate]
+description = "TypeSpec → OpenAPI → TS SDK (frontend/src/api) + Go-сервер (backend/internal/api)"
+run = [
+  "npm --prefix api run compile",
+  "npm --prefix api run generate:sdk",
+  "cd backend && go tool oapi-codegen -generate types,chi-server,embedded-spec -package api -o internal/api/api.gen.go ../api/openapi/openapi.yaml",
+]
+
+[tasks."dev:backend"]
+description = "Go-бэкенд на :8080 (API под /api)"
+run = "cd backend && go run ./cmd/server"
+
+[tasks."dev:frontend"]
+description = "Vite dev-сервер на :5173 с proxy /api → :8080"
+run = "npm --prefix frontend run dev"
+
+[daemons.backend]
+task = "dev:backend"
+ready_cmd = { run = "curl -fsS http://localhost:8080/api/health", timeout = "2m" }
+
+[daemons.frontend]
+task = "dev:frontend"
+ready_port = 5173
+
+[tasks."test:backend"]
+run = "cd backend && go test ./..."
+
+[tasks."test:frontend"]
+run = "npm --prefix frontend run test"
+
+[tasks.test]
+description = "Все тесты"
+depends = ["test:backend", "test:frontend"]
+
+[tasks."lint:backend"]
+run = "cd backend && golangci-lint run ./..."
+
+[tasks."lint:frontend"]
+run = "npm --prefix frontend run lint"
+
+[tasks.lint]
+description = "Все линтеры"
+depends = ["lint:backend", "lint:frontend"]
+
+[tasks."typecheck:frontend"]
+run = "npm --prefix frontend run typecheck"
+
+[tasks.check]
+description = "Все проверки: линтеры, типы, тесты (локально и в CI)"
+depends = ["lint", "typecheck:frontend", "test"]
+
+[tasks.build]
+description = "Сборка фронтенда и Go-бинаря в bin/server"
+run = [
+  "npm --prefix frontend run build",
+  "cd backend && go build -o ../bin/server ./cmd/server",
+]

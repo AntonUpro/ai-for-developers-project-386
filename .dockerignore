@@ -1,0 +1,10 @@
+.git
+.github
+.idea
+**/node_modules
+frontend/dist
+bin
+docs
+Dockerfile
+.dockerignore
+docker-compose.yml

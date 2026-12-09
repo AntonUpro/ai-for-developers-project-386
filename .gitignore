@@ -1,0 +1,13 @@
+# Зависимости и артефакты сборки
+node_modules/
+dist/
+bin/
+coverage/
+
+# IDE
+.idea/
+
+# Локальные настройки и секреты
+.env
+mise.local.toml
+hk.local.pkl
