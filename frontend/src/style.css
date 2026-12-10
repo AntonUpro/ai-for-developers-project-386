@@ -1,14 +1,87 @@
 :root {
-  font-family: system-ui, sans-serif;
-  color-scheme: light dark;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  color: #172033;
+  color-scheme: light;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  background: #f8fafc;
+
+  --color-text: #172033;
+  --color-muted: #62748a;
+  --color-accent: #ff7a1a;
+  --color-accent-hover: #ea690c;
+  --color-border: #dce3ea;
+  --color-subtle: #f0f3f6;
+  --color-page: #f8fafc;
+  --content-width: 70rem;
+  --header-height: 3.75rem;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--color-page);
 }
 
 body {
   margin: 0;
 }
 
-.app {
-  max-width: 40rem;
-  margin: 4rem auto;
-  padding: 0 1rem;
+a {
+  color: inherit;
+}
+
+svg {
+  display: block;
+}
+
+:focus-visible {
+  outline: 3px solid rgb(255 122 26 / 45%);
+  outline-offset: 3px;
+}
+
+#app,
+.app-shell {
+  min-height: 100vh;
+  min-height: 100svh;
+}
+
+.app-shell {
+  background: var(--color-page);
+}
+
+.placeholder-page {
+  width: 100%;
+  max-width: var(--content-width);
+  margin: 0 auto;
+  padding: 3rem 1.5rem;
+}
+
+.placeholder-page h1 {
+  margin: 0 0 1rem;
+  font-size: 2.5rem;
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+}
+
+.placeholder-page p {
+  max-width: 42rem;
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 1.125rem;
+  line-height: 1.65;
+}
+
+@media (max-width: 48rem) {
+  .placeholder-page {
+    padding: 2rem 1rem;
+  }
+
+  .placeholder-page h1 {
+    font-size: 2rem;
+  }
 }
