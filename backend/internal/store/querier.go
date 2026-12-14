@@ -10,6 +10,7 @@ import (
 
 type Querier interface {
 	CreateEventType(ctx context.Context, arg CreateEventTypeParams) (EventType, error)
+	GetEventType(ctx context.Context, id string) (EventType, error)
 	ListEventTypes(ctx context.Context) ([]EventType, error)
 }
 

@@ -33,6 +33,11 @@ export type Health = {
     status: string;
 };
 
+export type Slot = {
+    startAt: string;
+    endAt: string;
+};
+
 export type ListEventTypesData = {
     body?: never;
     path?: never;
@@ -90,6 +95,37 @@ export type CreateEventTypeResponses = {
 };
 
 export type CreateEventTypeResponse = CreateEventTypeResponses[keyof CreateEventTypeResponses];
+
+export type ListSlotsData = {
+    body?: never;
+    path: {
+        eventTypeId: string;
+    };
+    query?: never;
+    url: '/event-types/{eventTypeId}/slots';
+};
+
+export type ListSlotsErrors = {
+    /**
+     * The server cannot find the requested resource.
+     */
+    404: ErrorResponse;
+    /**
+     * Server error
+     */
+    500: ErrorResponse;
+};
+
+export type ListSlotsError = ListSlotsErrors[keyof ListSlotsErrors];
+
+export type ListSlotsResponses = {
+    /**
+     * The request has succeeded.
+     */
+    200: Array<Slot>;
+};
+
+export type ListSlotsResponse = ListSlotsResponses[keyof ListSlotsResponses];
 
 export type HealthData = {
     body?: never;

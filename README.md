@@ -47,6 +47,15 @@ mise run dev:backend
 Фронтенд: http://localhost:5173 (проксирует `/api` на бэкенд), API: http://localhost:8080/api/health.
 Приложение подключается к PostgreSQL через `DATABASE_URL` (значение по умолчанию задано в `mise.toml`) и применяет встроенные goose-миграции при старте.
 
+Доступность Владельца задаётся еженедельным шаблоном в `OWNER_AVAILABILITY_JSON`; без переменной используется понедельник–пятница `09:00–18:00` по `Europe/Moscow`. Для каждого дня недели допускается не более одного интервала внутри суток, некорректный JSON или интервал предотвращает запуск:
+
+```bash
+OWNER_AVAILABILITY_JSON='{
+  "monday": {"start": "09:00", "end": "18:00"},
+  "wednesday": {"start": "10:00", "end": "16:00"}
+}' mise run dev:backend
+```
+
 ```bash
 mise run generate        # TypeSpec → OpenAPI → SDK, Go API и sqlc
 mise run check:contract  # повторяет генерацию и проверяет актуальность артефактов

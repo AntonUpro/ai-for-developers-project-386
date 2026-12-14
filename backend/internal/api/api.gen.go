@@ -12,9 +12,11 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/go-chi/chi/v5"
+	"github.com/oapi-codegen/runtime"
 )
 
 // CreateEventTypeRequest defines model for CreateEventTypeRequest.
@@ -51,6 +53,12 @@ type Health struct {
 	Status string `json:"status"`
 }
 
+// Slot defines model for Slot.
+type Slot struct {
+	EndAt   time.Time `json:"endAt"`
+	StartAt time.Time `json:"startAt"`
+}
+
 // CreateEventTypeJSONRequestBody defines body for CreateEventType for application/json ContentType.
 type CreateEventTypeJSONRequestBody = CreateEventTypeRequest
 
@@ -62,6 +70,9 @@ type ServerInterface interface {
 
 	// (POST /event-types)
 	CreateEventType(w http.ResponseWriter, r *http.Request)
+
+	// (GET /event-types/{eventTypeId}/slots)
+	ListSlots(w http.ResponseWriter, r *http.Request, eventTypeId string)
 
 	// (GET /health)
 	Health(w http.ResponseWriter, r *http.Request)
@@ -77,6 +88,11 @@ func (_ Unimplemented) ListEventTypes(w http.ResponseWriter, r *http.Request) {
 
 // (POST /event-types)
 func (_ Unimplemented) CreateEventType(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// (GET /event-types/{eventTypeId}/slots)
+func (_ Unimplemented) ListSlots(w http.ResponseWriter, r *http.Request, eventTypeId string) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -113,6 +129,32 @@ func (siw *ServerInterfaceWrapper) CreateEventType(w http.ResponseWriter, r *htt
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CreateEventType(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListSlots operation middleware
+func (siw *ServerInterfaceWrapper) ListSlots(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "eventTypeId" -------------
+	var eventTypeId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "eventTypeId", chi.URLParam(r, "eventTypeId"), &eventTypeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "eventTypeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListSlots(w, r, eventTypeId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -257,6 +299,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Post(options.BaseURL+"/event-types", wrapper.CreateEventType)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/event-types/{eventTypeId}/slots", wrapper.ListSlots)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/health", wrapper.Health)
 	})
 
@@ -268,18 +313,20 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"xFXbThsxEP0Va8pDLxuy3KqyL1VBVEWiUkV5Q1Qy9iQx3R0v9jiQovx7ZW9IILtcoiKap9iey5k5Z2Zv",
-	"QNmqtoTEHoob8GqElUx/9x1KxoMxEp9MajzGy4Ce40vtbI2ODSY7jV45U7OxFI+VvD5CGvIIio08zzOg",
-	"UJbyvEQo2AXMgCc1QgGenaEhTDPQwcno/d1Q4CbmwLpKMhRgiLc2IYtRTRUqKLY/5RlUhprTzjycIcYh",
-	"uhjP6CUcH7eTyxxWBrVkRkdQwK9T2fuT93bPPrz9XPTmh3fv16ADKskK20UuR19ym2bg8DIYhxqK0whv",
-	"Fqhd+tnc2Z5foOKY88A5647R15Y8ttuvrE63LawDg6VOzsnOMFbpz5rDARTwpr9gvj+jvf917hMjzEJK",
-	"5+Qkniv0Xg67si2VmDAt7DurutXVk4J6Ef08pJIHGV6Bwztwn8fonS63ik+sdSJ7dvebEI+3/xvKMqp1",
-	"Ob1nycE/nWNm1w4dDQ0NbAphONIG+7JE0tKJPWt/GxqKLz8OIYMxOp84hnw9X88jLFsjydpAAVvpKk3q",
-	"KOHpY1RML6ZL5yGmXRTBp4YfaijgyHieK8tDxNzMTXLZzPNmYoiRkres69Ko5N+/8I3emll49sgshNya",
-	"mNiLe2KGkxEK1yxSMZJe+KAUoka9Hr13VsT3KKx7W6MDyk90Y3QCm2GP77X1HS1d+gxAowP0vGf15MXg",
-	"PvCxmd7XXVwA0xapGy/XtAWXK3AnJGkhBeGVcOhtcAqTwTkiCZUK00J6IeNzKDlxvf2aXEfovuFb2VBq",
-	"QZZFII3OcwTPd0rTAQVbYWgsS6OFnxDL6xnk3deFfAtJWRqURrEXV4ZHCa0KziGxiHsIhR2ky6bE/z9K",
-	"0wz6o/mC7VxUs/37jwvqMdSzDCsuofT7GwAA//8=",
+	"zFZNb+M2EP0rxHQP/ZBj7a636OpSbIIUDZACRZJbkAKMOLaZSkOFHDlxDf/3gpQs25Li2EiQrE+mxBm+",
+	"mTfvUQtITV4YQmIHyQJcOsVchr8nFiXj6QyJr+YFXuB9iY79m8KaAi1rDPsUutTqgrUhv8zl4znShKeQ",
+	"fIzjOAIqs0zeZggJ2xIj4HmBkIBjq2kCywhUaaWP/ktTyVXOsbG5ZEhAE3/+BJHPqvMyh2T0WxxBrqla",
+	"fWnSaWKcoPX5tGrh+HUUQhpYERSSGS1BAv9cy8F/8eDrzS8//p4MmsVPP3+AHqgkc+wW2c7eCltGYPG+",
+	"1BYVJNceXp2oW/pNE2xu7zBlf+aptcZeoCsMOey2PzUqPO1gHWvMVAgO+zRjHv58sDiGBH4Yrpkf1rQP",
+	"/2hifIY6pbRWzv06R+fkpO+0VokB03p/b1WruXp2oF5lfp6akicZPoDDDbj7MbrR5U7xgbVeZHt3v0qx",
+	"u/1/osz8tLaPdyy5dM+fUe/rS32ZmR6XQFLfeIsaJRkHrEMPO8U6lpb3D+iiC9FRfWwXpo/QNDahUs1+",
+	"uuBEZkhKWnFszL+aJuLb32cQwQytC6MI8VF8FHt0pkCShYYEPodHwVCmoc4h+sEe+OPCeoKhCN+KMBdn",
+	"ChI4144bATjw4Ct5h5BPcVwJmxgpRMuiyHQa4od3rpJFJdm9lb3WW0fYvhdbmoOrKQpb+b2YSidcmaaI",
+	"CtWRj/5yIL6dsLbMrQfKJdoZWoGVJ/n3hXE9LW3dVlANBDo+Nmr+anCfuBOX2wPofWrZIfXj6zVtzeUB",
+	"3AlJSkhB+CAsOlPaFMOGW0QSaShMCemE9K/LjAPXo7fk2kN3Fd+pKTMlyLAoSaF17MHzRmmqRMFGaJrJ",
+	"TCvh5sTysYb89W0hryClhsaZTtmJB83TgDYtrUVi4e0ShRmHh1WJ7y+lZbTlVsMFrubqTC2HLjO828Eu",
+	"ww7vfVbmyOi/M64XoP1Z3g9XV2QCG4mhLZRoo7y2q9+8hTOG++rFpjiKR+8jFEleJWO9rQ9Ujci/j0Gb",
+	"Nh8cvfNUf4+8kO9dqOsTDiQ2/P4PAAD//w==",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

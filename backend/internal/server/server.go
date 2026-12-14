@@ -10,22 +10,26 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/AntonUpro/ai-for-developers-project-386/backend/internal/api"
+	"github.com/AntonUpro/ai-for-developers-project-386/backend/internal/calendar"
 	"github.com/AntonUpro/ai-for-developers-project-386/backend/internal/store"
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	nethttpmiddleware "github.com/oapi-codegen/nethttp-middleware"
 )
 
 const (
-	internalErrorMessage   = "Внутренняя ошибка сервера. Попробуйте ещё раз позже."
-	validationErrorMessage = "Проверьте корректность заполнения полей."
-	eventTypeExistsMessage = "Тип события с таким id уже существует."
+	internalErrorMessage     = "Внутренняя ошибка сервера. Попробуйте ещё раз позже."
+	validationErrorMessage   = "Проверьте корректность заполнения полей."
+	eventTypeExistsMessage   = "Тип события с таким id уже существует."
+	eventTypeNotFoundMessage = "Тип события не найден."
 )
 
 var eventTypeIDPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
@@ -34,11 +38,31 @@ var eventTypeIDPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 type EventTypeStore interface {
 	ListEventTypes(ctx context.Context) ([]store.EventType, error)
 	CreateEventType(ctx context.Context, arg store.CreateEventTypeParams) (store.EventType, error)
+	GetEventType(ctx context.Context, id string) (store.EventType, error)
+}
+
+// BookingIntervalsStore возвращает существующие Бронирования,
+// пересекающиеся с запрошенным диапазоном.
+type BookingIntervalsStore interface {
+	ListBookedIntervals(ctx context.Context, from, to time.Time) ([]calendar.Interval, error)
+}
+
+// Deps — зависимости HTTP-приложения.
+type Deps struct {
+	EventTypes EventTypeStore
+	// BookedIntervals исключает существующие Бронирования из Слотов.
+	// Пока таблица bookings не создана (тикет 04), зависимость может быть nil.
+	BookedIntervals BookingIntervalsStore
+	Schedule        *calendar.Schedule
+	Clock           calendar.Clock
 }
 
 // Server реализует api.ServerInterface, сгенерированный из api/openapi/openapi.yaml.
 type Server struct {
-	eventTypes EventTypeStore
+	eventTypes      EventTypeStore
+	bookedIntervals BookingIntervalsStore
+	schedule        *calendar.Schedule
+	clock           calendar.Clock
 }
 
 // Health отвечает на GET /api/health.
@@ -64,6 +88,50 @@ func (s Server) ListEventTypes(w http.ResponseWriter, r *http.Request) {
 	result := make([]api.EventType, 0, len(items))
 	for _, item := range items {
 		result = append(result, toAPIEventType(item))
+	}
+
+	writeJSON(w, http.StatusOK, result)
+}
+
+// ListSlots отвечает на GET /api/event-types/{eventTypeId}/slots.
+func (s Server) ListSlots(w http.ResponseWriter, r *http.Request, eventTypeId string) {
+	if s.eventTypes == nil {
+		log.Printf("list slots: store is not configured")
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", internalErrorMessage)
+		return
+	}
+
+	eventType, err := s.eventTypes.GetEventType(r.Context(), eventTypeId)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "EVENT_TYPE_NOT_FOUND", eventTypeNotFoundMessage)
+			return
+		}
+		log.Printf("get event type for slots: %v", err)
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", internalErrorMessage)
+		return
+	}
+
+	now := s.clock.Now()
+	windowStart, windowEnd := s.schedule.Window(now)
+
+	var busy []calendar.Interval
+	if s.bookedIntervals != nil {
+		busy, err = s.bookedIntervals.ListBookedIntervals(r.Context(), windowStart, windowEnd)
+		if err != nil {
+			log.Printf("list booked intervals: %v", err)
+			writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", internalErrorMessage)
+			return
+		}
+	}
+
+	slots := s.schedule.Slots(now, time.Duration(eventType.DurationMinutes)*time.Minute, busy)
+	result := make([]api.Slot, 0, len(slots))
+	for _, slot := range slots {
+		result = append(result, api.Slot{
+			StartAt: slot.StartAt.UTC(),
+			EndAt:   slot.EndAt.UTC(),
+		})
 	}
 
 	writeJSON(w, http.StatusOK, result)
@@ -183,10 +251,19 @@ func toAPIEventType(item store.EventType) api.EventType {
 
 // New монтирует API под /api (с валидацией запросов по OpenAPI-спецификации),
 // все прочие пути обслуживает SPA-раздача из staticDir.
-func New(staticDir string, eventTypes EventTypeStore) (http.Handler, error) {
+func New(staticDir string, deps Deps) (http.Handler, error) {
 	spec, err := api.GetSpec()
 	if err != nil {
 		return nil, err
+	}
+
+	schedule := deps.Schedule
+	if schedule == nil {
+		schedule = calendar.NewSchedule(calendar.DefaultAvailability())
+	}
+	clock := deps.Clock
+	if clock == nil {
+		clock = calendar.SystemClock{}
 	}
 
 	// StripPrefix приводит путь запроса к виду спецификации (/event-types),
@@ -196,7 +273,12 @@ func New(staticDir string, eventTypes EventTypeStore) (http.Handler, error) {
 		Options:              openapi3filter.Options{ExcludeRequestBody: true},
 		ErrorHandlerWithOpts: handleAPIMiddlewareError,
 	})
-	apiHandler := validator(api.Handler(Server{eventTypes: eventTypes}))
+	apiHandler := validator(api.Handler(Server{
+		eventTypes:      deps.EventTypes,
+		bookedIntervals: deps.BookedIntervals,
+		schedule:        schedule,
+		clock:           clock,
+	}))
 
 	r := chi.NewRouter()
 	r.Use(middleware.Logger, recoverAPI)

@@ -60,7 +60,7 @@ describe('App', () => {
     const { wrapper } = await mountAt('/book')
 
     expect(wrapper.get('h1').text()).toBe('Запись на звонок')
-    expect(wrapper.text()).toContain('Здесь появится выбор дня, слота и подтверждение бронирования.')
+    expect(wrapper.text()).toContain('Выберите Тип события, дату и Слот. Время указано московское')
   })
 
   it('открывает предстоящие бронирования по прямому URL', async () => {

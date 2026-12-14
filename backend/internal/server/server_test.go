@@ -12,12 +12,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AntonUpro/ai-for-developers-project-386/backend/internal/api"
+	"github.com/AntonUpro/ai-for-developers-project-386/backend/internal/calendar"
 	"github.com/AntonUpro/ai-for-developers-project-386/backend/internal/store"
 	"github.com/AntonUpro/ai-for-developers-project-386/backend/internal/testdb"
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/getkin/kin-openapi/routers/gorillamux"
+	"github.com/jackc/pgx/v5/pgxpool"
 	nethttpmiddleware "github.com/oapi-codegen/nethttp-middleware"
 )
 
@@ -491,7 +494,12 @@ func TestRootWithoutFrontendBuild(t *testing.T) {
 
 func newTestHandler(t *testing.T, staticDir string, eventTypes EventTypeStore) http.Handler {
 	t.Helper()
-	handler, err := New(staticDir, eventTypes)
+	return newTestHandlerWithDeps(t, staticDir, Deps{EventTypes: eventTypes})
+}
+
+func newTestHandlerWithDeps(t *testing.T, staticDir string, deps Deps) http.Handler {
+	t.Helper()
+	handler, err := New(staticDir, deps)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -505,6 +513,10 @@ func (failingEventTypeStore) ListEventTypes(context.Context) ([]store.EventType,
 }
 
 func (failingEventTypeStore) CreateEventType(context.Context, store.CreateEventTypeParams) (store.EventType, error) {
+	return store.EventType{}, errors.New("database is down")
+}
+
+func (failingEventTypeStore) GetEventType(context.Context, string) (store.EventType, error) {
 	return store.EventType{}, errors.New("database is down")
 }
 
@@ -560,4 +572,317 @@ func assertOpenAPIResponse(t *testing.T, req *http.Request, res *httptest.Respon
 	if err := openapi3filter.ValidateResponse(req.Context(), input); err != nil {
 		t.Fatalf("response does not match OpenAPI: %v; body = %s", err, res.Body.String())
 	}
+}
+
+type fixedClock time.Time
+
+func (c fixedClock) Now() time.Time {
+	return time.Time(c)
+}
+
+type staticBookedIntervals []calendar.Interval
+
+func (s staticBookedIntervals) ListBookedIntervals(context.Context, time.Time, time.Time) ([]calendar.Interval, error) {
+	return s, nil
+}
+
+type failingBookedIntervals struct{}
+
+func (failingBookedIntervals) ListBookedIntervals(context.Context, time.Time, time.Time) ([]calendar.Interval, error) {
+	return nil, errors.New("bookings database is down")
+}
+
+func insertEventType(t *testing.T, pool *pgxpool.Pool, id string, name string, duration int32) {
+	t.Helper()
+	_, err := pool.Exec(context.Background(), `
+		INSERT INTO event_types (id, name, description, duration_minutes)
+		VALUES ($1, $2, NULL, $3)
+	`, id, name, duration)
+	if err != nil {
+		t.Fatalf("seed event type %q: %v", id, err)
+	}
+}
+
+func fixedMoment(t *testing.T, value string) time.Time {
+	t.Helper()
+	parsed, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		t.Fatalf("parse fixed moment %q: %v", value, err)
+	}
+	return parsed
+}
+
+func moscowMoment(t *testing.T, year int, month time.Month, day, hour, minute int) time.Time {
+	t.Helper()
+	location, err := time.LoadLocation(calendar.TimeZone)
+	if err != nil {
+		t.Fatalf("load location: %v", err)
+	}
+	return time.Date(year, month, day, hour, minute, 0, 0, location)
+}
+
+func TestListSlotsComputedAndSorted(t *testing.T) {
+	t.Parallel()
+
+	pool := testdb.New(t)
+	insertEventType(t, pool, "consultation-30", "Консультация", 30)
+	insertEventType(t, pool, "quick-5", "Быстрый созвон", 5)
+
+	now := fixedMoment(t, "2026-06-15T06:00:00Z")
+	handler := newTestHandlerWithDeps(t, t.TempDir(), Deps{
+		EventTypes: store.New(pool),
+		Clock:      fixedClock(now),
+	})
+
+	t.Run("thirty minutes", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/event-types/consultation-30/slots", nil)
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+
+		if res.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d; body = %s", res.Code, http.StatusOK, res.Body.String())
+		}
+		if got := res.Header().Get("Content-Type"); got != "application/json" {
+			t.Fatalf("Content-Type = %q, want application/json", got)
+		}
+		if !strings.Contains(res.Body.String(), `"startAt":"2026-06-15T06:30:00Z"`) {
+			t.Fatalf("body does not contain UTC RFC 3339 startAt: %s", res.Body.String())
+		}
+
+		var got []api.Slot
+		if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if len(got) != 179 {
+			t.Fatalf("len(slots) = %d, want 179", len(got))
+		}
+
+		var previous time.Time
+		for index, slot := range got {
+			if index > 0 && !slot.StartAt.After(previous) {
+				t.Fatalf("slots are not sorted by startAt at index %d: %s after %s", index, slot.StartAt, previous)
+			}
+			if slot.EndAt.Sub(slot.StartAt) != 30*time.Minute {
+				t.Fatalf("slot %d duration = %s, want 30m", index, slot.EndAt.Sub(slot.StartAt))
+			}
+			if !slot.StartAt.After(now) {
+				t.Fatalf("slot %d starts at %s, not after now %s", index, slot.StartAt, now)
+			}
+			if slot.StartAt.Location() != time.UTC || slot.EndAt.Location() != time.UTC {
+				t.Fatalf("slot %d is not in UTC: %s - %s", index, slot.StartAt.Location(), slot.EndAt.Location())
+			}
+			previous = slot.StartAt
+		}
+		if got[0].StartAt.Format(time.RFC3339) != "2026-06-15T06:30:00Z" {
+			t.Fatalf("first startAt = %s, want 2026-06-15T06:30:00Z", got[0].StartAt.Format(time.RFC3339))
+		}
+		if got[len(got)-1].StartAt.Format(time.RFC3339) != "2026-06-26T14:30:00Z" {
+			t.Fatalf("last startAt = %s, want 2026-06-26T14:30:00Z", got[len(got)-1].StartAt.Format(time.RFC3339))
+		}
+		if got[len(got)-1].EndAt.Format(time.RFC3339) != "2026-06-26T15:00:00Z" {
+			t.Fatalf("last endAt = %s, want 2026-06-26T15:00:00Z", got[len(got)-1].EndAt.Format(time.RFC3339))
+		}
+		assertOpenAPIResponse(t, req, res)
+	})
+
+	t.Run("five minutes", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/event-types/quick-5/slots", nil)
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+
+		if res.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d; body = %s", res.Code, http.StatusOK, res.Body.String())
+		}
+		var got []api.Slot
+		if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if len(got) == 0 {
+			t.Fatal("no slots returned")
+		}
+		if got[0].EndAt.Sub(got[0].StartAt) != 5*time.Minute {
+			t.Fatalf("slot duration = %s, want 5m", got[0].EndAt.Sub(got[0].StartAt))
+		}
+		if got[len(got)-1].EndAt.Format(time.RFC3339) != "2026-06-26T14:35:00Z" {
+			t.Fatalf("last endAt = %s, want 2026-06-26T14:35:00Z", got[len(got)-1].EndAt.Format(time.RFC3339))
+		}
+		assertOpenAPIResponse(t, req, res)
+	})
+}
+
+func TestListSlotsEmptyResult(t *testing.T) {
+	t.Parallel()
+
+	pool := testdb.New(t)
+	insertEventType(t, pool, "consultation-30", "Консультация", 30)
+
+	handler := newTestHandlerWithDeps(t, t.TempDir(), Deps{
+		EventTypes: store.New(pool),
+		Schedule:   calendar.NewSchedule(calendar.NewAvailability(nil)),
+		Clock:      fixedClock(fixedMoment(t, "2026-06-15T06:00:00Z")),
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/event-types/consultation-30/slots", nil)
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body = %s", res.Code, http.StatusOK, res.Body.String())
+	}
+	if got, want := strings.TrimSpace(res.Body.String()), `[]`; got != want {
+		t.Fatalf("body = %s, want %s", got, want)
+	}
+	assertOpenAPIResponse(t, req, res)
+}
+
+func TestListSlotsExcludesBookedIntervalsAndAllowsAdjacency(t *testing.T) {
+	t.Parallel()
+
+	pool := testdb.New(t)
+	insertEventType(t, pool, "consultation-30", "Консультация", 30)
+	insertEventType(t, pool, "deep-60", "Час", 60)
+
+	busy := staticBookedIntervals{{
+		StartAt: moscowMoment(t, 2026, time.June, 15, 10, 0),
+		EndAt:   moscowMoment(t, 2026, time.June, 15, 11, 0),
+	}}
+	handler := newTestHandlerWithDeps(t, t.TempDir(), Deps{
+		EventTypes:      store.New(pool),
+		BookedIntervals: busy,
+		Clock:           fixedClock(fixedMoment(t, "2026-06-15T05:00:00Z")),
+	})
+
+	mondayStarts := func(eventTypeID string) []string {
+		req := httptest.NewRequest(http.MethodGet, "/api/event-types/"+eventTypeID+"/slots", nil)
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d; body = %s", res.Code, http.StatusOK, res.Body.String())
+		}
+		var slots []api.Slot
+		if err := json.Unmarshal(res.Body.Bytes(), &slots); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		location, err := time.LoadLocation(calendar.TimeZone)
+		if err != nil {
+			t.Fatalf("load location: %v", err)
+		}
+		starts := make([]string, 0, len(slots))
+		for _, slot := range slots {
+			local := slot.StartAt.In(location)
+			if local.Format("2006-01-02") == "2026-06-15" {
+				starts = append(starts, local.Format("15:04"))
+			}
+		}
+		assertOpenAPIResponse(t, req, res)
+		return starts
+	}
+
+	thirty := mondayStarts("consultation-30")
+	for _, want := range []string{"09:00", "09:30", "11:00"} {
+		if !containsString(thirty, want) {
+			t.Fatalf("30-minute slots %v do not contain %s", thirty, want)
+		}
+	}
+	for _, unwanted := range []string{"10:00", "10:30"} {
+		if containsString(thirty, unwanted) {
+			t.Fatalf("30-minute slots %v unexpectedly contain %s", thirty, unwanted)
+		}
+	}
+
+	sixty := mondayStarts("deep-60")
+	for _, want := range []string{"09:00", "11:00"} {
+		if !containsString(sixty, want) {
+			t.Fatalf("60-minute slots %v do not contain %s", sixty, want)
+		}
+	}
+	for _, unwanted := range []string{"09:30", "10:00", "10:30"} {
+		if containsString(sixty, unwanted) {
+			t.Fatalf("60-minute slots %v unexpectedly contain %s", sixty, unwanted)
+		}
+	}
+}
+
+func TestListSlotsUnknownEventType(t *testing.T) {
+	t.Parallel()
+
+	pool := testdb.New(t)
+	handler := newTestHandlerWithDeps(t, t.TempDir(), Deps{
+		EventTypes: store.New(pool),
+		Clock:      fixedClock(fixedMoment(t, "2026-06-15T06:00:00Z")),
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/event-types/missing-type/slots", nil)
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+
+	if res.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d; body = %s", res.Code, http.StatusNotFound, res.Body.String())
+	}
+	var got api.ErrorResponse
+	if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if got.Code != "EVENT_TYPE_NOT_FOUND" {
+		t.Fatalf("code = %q, want EVENT_TYPE_NOT_FOUND", got.Code)
+	}
+	if got.Message != eventTypeNotFoundMessage {
+		t.Fatalf("message = %q, want %q", got.Message, eventTypeNotFoundMessage)
+	}
+	assertOpenAPIResponse(t, req, res)
+}
+
+func TestListSlotsStoreFailure(t *testing.T) {
+	t.Parallel()
+
+	t.Run("event type store", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/event-types/consultation-30/slots", nil)
+		res := httptest.NewRecorder()
+		newTestHandlerWithDeps(t, t.TempDir(), Deps{
+			EventTypes: failingEventTypeStore{},
+		}).ServeHTTP(res, req)
+
+		assertInternalError(t, req, res)
+	})
+
+	t.Run("booked intervals store", func(t *testing.T) {
+		pool := testdb.New(t)
+		insertEventType(t, pool, "consultation-30", "Консультация", 30)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/event-types/consultation-30/slots", nil)
+		res := httptest.NewRecorder()
+		newTestHandlerWithDeps(t, t.TempDir(), Deps{
+			EventTypes:      store.New(pool),
+			BookedIntervals: failingBookedIntervals{},
+		}).ServeHTTP(res, req)
+
+		assertInternalError(t, req, res)
+	})
+}
+
+func assertInternalError(t *testing.T, req *http.Request, res *httptest.ResponseRecorder) {
+	t.Helper()
+	if res.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d; body = %s", res.Code, http.StatusInternalServerError, res.Body.String())
+	}
+	if strings.Contains(res.Body.String(), "down") {
+		t.Fatalf("body leaks internal error: %s", res.Body.String())
+	}
+	var got api.ErrorResponse
+	if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if got.Code != "INTERNAL_ERROR" || got.Message != internalErrorMessage {
+		t.Fatalf("response = %#v, want INTERNAL_ERROR", got)
+	}
+	assertOpenAPIResponse(t, req, res)
+}
+
+func containsString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
 }

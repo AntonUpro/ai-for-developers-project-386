@@ -17,6 +17,11 @@ model EventType {
   durationMinutes: int32;
 }
 
+model Slot {
+  startAt: utcDateTime;
+  endAt: utcDateTime;
+}
+
 model FieldError {
   field: string;
   message: string;
@@ -53,6 +58,16 @@ op health(): Health;
 @route("/event-types")
 @get
 op listEventTypes(): EventType[] | {
+  @statusCode statusCode: 500;
+  @body body: ErrorResponse;
+};
+
+@route("/event-types/{eventTypeId}/slots")
+@get
+op listSlots(@path eventTypeId: string): Slot[] | {
+  @statusCode statusCode: 404;
+  @body body: ErrorResponse;
+} | {
   @statusCode statusCode: 500;
   @body body: ErrorResponse;
 };
