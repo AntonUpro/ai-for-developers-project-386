@@ -17,13 +17,51 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+// CreateEventTypeRequest defines model for CreateEventTypeRequest.
+type CreateEventTypeRequest struct {
+	Description     *string `json:"description"`
+	DurationMinutes int32   `json:"durationMinutes"`
+	Id              string  `json:"id"`
+	Name            string  `json:"name"`
+}
+
+// ErrorResponse defines model for ErrorResponse.
+type ErrorResponse struct {
+	Code        string        `json:"code"`
+	FieldErrors *[]FieldError `json:"fieldErrors,omitempty"`
+	Message     string        `json:"message"`
+}
+
+// EventType defines model for EventType.
+type EventType struct {
+	Description     *string `json:"description"`
+	DurationMinutes int32   `json:"durationMinutes"`
+	Id              string  `json:"id"`
+	Name            string  `json:"name"`
+}
+
+// FieldError defines model for FieldError.
+type FieldError struct {
+	Field   string `json:"field"`
+	Message string `json:"message"`
+}
+
 // Health defines model for Health.
 type Health struct {
 	Status string `json:"status"`
 }
 
+// CreateEventTypeJSONRequestBody defines body for CreateEventType for application/json ContentType.
+type CreateEventTypeJSONRequestBody = CreateEventTypeRequest
+
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+
+	// (GET /event-types)
+	ListEventTypes(w http.ResponseWriter, r *http.Request)
+
+	// (POST /event-types)
+	CreateEventType(w http.ResponseWriter, r *http.Request)
 
 	// (GET /health)
 	Health(w http.ResponseWriter, r *http.Request)
@@ -31,6 +69,16 @@ type ServerInterface interface {
 
 // Unimplemented server implementation that returns http.StatusNotImplemented for each endpoint.
 type Unimplemented struct{}
+
+// (GET /event-types)
+func (_ Unimplemented) ListEventTypes(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// (POST /event-types)
+func (_ Unimplemented) CreateEventType(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
 
 // (GET /health)
 func (_ Unimplemented) Health(w http.ResponseWriter, r *http.Request) {
@@ -45,6 +93,34 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(http.Handler) http.Handler
+
+// ListEventTypes operation middleware
+func (siw *ServerInterfaceWrapper) ListEventTypes(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListEventTypes(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateEventType operation middleware
+func (siw *ServerInterfaceWrapper) CreateEventType(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateEventType(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
 
 // Health operation middleware
 func (siw *ServerInterfaceWrapper) Health(w http.ResponseWriter, r *http.Request) {
@@ -175,6 +251,12 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	}
 
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/event-types", wrapper.ListEventTypes)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/event-types", wrapper.CreateEventType)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/health", wrapper.Health)
 	})
 
@@ -186,11 +268,18 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"RJAxT8QwDIX/SmUYq7aCLRuwcBsDG2IIia/J0bND4iKhU/47cnqFyU/tc/y9dwHH58SEJAXMBYoLeLZN",
-	"PqNdJKhKmRNmibhZxMralPwkBANFcqQZau0h49caM3owb7vvvd99/HFCJ1DVGOnI7Ykoi/57sguSt7l7",
-	"ZP6MNHcPLwfo4RtziUxgYBqmYYLaAyckmyIYuG+fekhWQuMZwx/yjKJDua1EpoMHsydSzJKYypbnbpp0",
-	"OCZBals2pSW6tjeeip7fi1F1m/EIBm7G/+bGa23j9UKL6LG4HJNs/K8BO20Hi3TBlq6sziF69IO6a62/",
-	"AQAA//8=",
+	"xFXbThsxEP0Va8pDLxuy3KqyL1VBVEWiUkV5Q1Qy9iQx3R0v9jiQovx7ZW9IILtcoiKap9iey5k5Z2Zv",
+	"QNmqtoTEHoob8GqElUx/9x1KxoMxEp9MajzGy4Ce40vtbI2ODSY7jV45U7OxFI+VvD5CGvIIio08zzOg",
+	"UJbyvEQo2AXMgCc1QgGenaEhTDPQwcno/d1Q4CbmwLpKMhRgiLc2IYtRTRUqKLY/5RlUhprTzjycIcYh",
+	"uhjP6CUcH7eTyxxWBrVkRkdQwK9T2fuT93bPPrz9XPTmh3fv16ADKskK20UuR19ym2bg8DIYhxqK0whv",
+	"Fqhd+tnc2Z5foOKY88A5647R15Y8ttuvrE63LawDg6VOzsnOMFbpz5rDARTwpr9gvj+jvf917hMjzEJK",
+	"5+Qkniv0Xg67si2VmDAt7DurutXVk4J6Ef08pJIHGV6Bwztwn8fonS63ik+sdSJ7dvebEI+3/xvKMqp1",
+	"Ob1nycE/nWNm1w4dDQ0NbAphONIG+7JE0tKJPWt/GxqKLz8OIYMxOp84hnw9X88jLFsjydpAAVvpKk3q",
+	"KOHpY1RML6ZL5yGmXRTBp4YfaijgyHieK8tDxNzMTXLZzPNmYoiRkres69Ko5N+/8I3emll49sgshNya",
+	"mNiLe2KGkxEK1yxSMZJe+KAUoka9Hr13VsT3KKx7W6MDyk90Y3QCm2GP77X1HS1d+gxAowP0vGf15MXg",
+	"PvCxmd7XXVwA0xapGy/XtAWXK3AnJGkhBeGVcOhtcAqTwTkiCZUK00J6IeNzKDlxvf2aXEfovuFb2VBq",
+	"QZZFII3OcwTPd0rTAQVbYWgsS6OFnxDL6xnk3deFfAtJWRqURrEXV4ZHCa0KziGxiHsIhR2ky6bE/z9K",
+	"0wz6o/mC7VxUs/37jwvqMdSzDCsuofT7GwAA//8=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

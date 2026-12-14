@@ -23,12 +23,17 @@ run = [
 ]
 
 [tasks.generate]
-description = "TypeSpec → OpenAPI → TS SDK (frontend/src/api) + Go-сервер (backend/internal/api)"
+description = "TypeSpec → OpenAPI → TS SDK + Go API + sqlc"
 run = [
   "npm --prefix api run compile",
   "npm --prefix api run generate:sdk",
   "cd backend && go tool oapi-codegen -generate types,chi-server,embedded-spec -package api -o internal/api/api.gen.go ../api/openapi/openapi.yaml",
+  "cd backend && go tool sqlc generate",
 ]
+
+[tasks."check:contract"]
+description = "Проверка, что сгенерированные артефакты соответствуют повторной генерации"
+run = "bash scripts/check-contract.sh"
 
 [tasks."dev:backend"]
 description = "Go-бэкенд на :8080 (API под /api)"
@@ -70,8 +75,13 @@ depends = ["lint:backend", "lint:frontend"]
 run = "npm --prefix frontend run typecheck"
 
 [tasks.check]
-description = "Все проверки: линтеры, типы, тесты (локально и в CI)"
-depends = ["lint", "typecheck:frontend", "test"]
+description = "Все проверки: контракт, линтеры, типы, тесты (локально и в CI)"
+run = [
+  "mise run check:contract",
+  "mise run lint",
+  "mise run typecheck:frontend",
+  "mise run test",
+]
 
 [tasks.build]
 description = "Сборка фронтенда и Go-бинаря в bin/server"

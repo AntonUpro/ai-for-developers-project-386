@@ -10,7 +10,7 @@
 ## Стек
 
 - **Контракт**: TypeSpec → OpenAPI 3.0 (`api/`), клиентский SDK — @hey-api/openapi-ts, серверные типы и валидация — oapi-codegen
-- **Бэкенд**: Go + chi, PostgreSQL (sqlc + pgx + goose — со следующих фич)
+- **Бэкенд**: Go + chi, PostgreSQL 18 (sqlc + pgx + goose)
 - **Фронтенд**: Vue 3 + Vite + TypeScript (shadcn-vue — со следующих фич), Vitest, ESLint
 - **Окружение**: mise (версии, задачи, daemons), hk (git-хуки), Docker, GitHub Actions
 
@@ -36,21 +36,37 @@ mise daemons start        # бэкенд :8080 и фронтенд :5173 фон�
 mise daemons logs         # логи, mise daemons stop — остановка
 ```
 
-Либо в двух терминалах: `mise run dev:backend` и `mise run dev:frontend`.
-Фронтенд: http://localhost:5173 (проксирует `/api` на бэкенд), API: http://localhost:8080/api/health.
+Перед запуском бэкенда и тестов поднимите PostgreSQL (в том числе тестовую БД `calendar_test`):
 
 ```bash
-mise run check     # все проверки: линтеры, типы, тесты (как в CI)
-mise run generate  # перегенерация после изменения api/main.tsp
-mise run build     # фронтенд + Go-бинарь в bin/server
-docker compose up -d postgres  # локальная БД (для следующих фич)
+docker compose up --wait postgres
+mise run dev:backend
 ```
+
+Либо в двух терминалах: `mise run dev:backend` и `mise run dev:frontend`.
+Фронтенд: http://localhost:5173 (проксирует `/api` на бэкенд), API: http://localhost:8080/api/health.
+Приложение подключается к PostgreSQL через `DATABASE_URL` (значение по умолчанию задано в `mise.toml`) и применяет встроенные goose-миграции при старте.
+
+```bash
+mise run generate        # TypeSpec → OpenAPI → SDK, Go API и sqlc
+mise run check:contract  # повторяет генерацию и проверяет актуальность артефактов
+mise run check           # контракт, линтеры, типы, тесты (как в CI)
+mise run build           # фронтенд + Go-бинарь в bin/server
+```
+
+Smoke-проверка реального сервера на пустой БД:
+
+```bash
+curl --fail-with-body -i http://localhost:8080/api/event-types
+```
+
+Ожидается HTTP `200`, `Content-Type: application/json` и тело `[]`.
 
 Docker (один контейнер: API + статика фронтенда):
 
 ```bash
 docker build -t calendar .
-docker run -p 8080:8080 calendar
+docker run -p 8080:8080 -e DATABASE_URL='postgres://calendar:calendar@host.docker.internal:5432/calendar?sslmode=disable' calendar
 ```
 
 ---

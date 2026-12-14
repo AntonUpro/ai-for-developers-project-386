@@ -17,5 +17,8 @@ jobs:
       - name: Install dependencies
         run: mise run install
 
+      - name: Start PostgreSQL
+        run: docker compose up --wait postgres
+
       - name: Lint, typecheck, test
         run: mise run check

@@ -31,6 +31,7 @@ describe('App', () => {
     expect(wrapper.text()).toContain('Выберите свободный слот и создайте бронирование без лишних шагов.')
     expect(wrapper.text()).toContain('Как работает сервис')
     expect(wrapper.text()).toContain('окне записи на 14 дней')
+    expect(wrapper.get('a[href="/event-types"]').text()).toBe('Типы событий')
     expect(wrapper.get('a[href="/bookings"]').text()).toBe('Предстоящие бронирования')
     expect(wrapper.find('[data-testid="api-status"]').exists()).toBe(false)
   })

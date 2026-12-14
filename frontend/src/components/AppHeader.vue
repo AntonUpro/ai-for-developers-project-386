@@ -47,6 +47,13 @@ import { RouterLink } from 'vue-router'
         <RouterLink
           class="app-header__link"
           active-class="app-header__link--active"
+          to="/event-types"
+        >
+          Типы событий
+        </RouterLink>
+        <RouterLink
+          class="app-header__link"
+          active-class="app-header__link--active"
           to="/bookings"
         >
           Предстоящие бронирования
@@ -96,8 +103,10 @@ import { RouterLink } from 'vue-router'
 
 .app-header__nav {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.25rem;
   align-items: center;
+  justify-content: flex-end;
 }
 
 .app-header__link {
@@ -136,7 +145,12 @@ import { RouterLink } from 'vue-router'
   }
 
   .app-header__link {
-    flex: 1;
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0.5rem;
+    line-height: 1.25;
+    text-align: center;
+    overflow-wrap: anywhere;
   }
 }
 </style>
