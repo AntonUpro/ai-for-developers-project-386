@@ -16,6 +16,7 @@ type Querier interface {
 	GetBooking(ctx context.Context, id pgtype.UUID) (GetBookingRow, error)
 	GetEventType(ctx context.Context, id string) (EventType, error)
 	ListBookedIntervals(ctx context.Context, arg ListBookedIntervalsParams) ([]ListBookedIntervalsRow, error)
+	ListBookings(ctx context.Context, now pgtype.Timestamptz) ([]ListBookingsRow, error)
 	ListEventTypes(ctx context.Context) ([]EventType, error)
 }
 

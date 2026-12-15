@@ -1,8 +1,16 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import App from './App.vue'
 import { routes } from './router'
+
+vi.mock('./api', () => ({
+  createBooking: vi.fn(),
+  createEventType: vi.fn(),
+  listBookings: vi.fn(() => Promise.resolve({ data: [] })),
+  listEventTypes: vi.fn(() => Promise.resolve({ data: [] })),
+  listSlots: vi.fn(() => Promise.resolve({ data: [] })),
+}))
 
 async function mountAt(path: string) {
   const router = createRouter({
@@ -65,8 +73,10 @@ describe('App', () => {
 
   it('открывает предстоящие бронирования по прямому URL', async () => {
     const { wrapper } = await mountAt('/bookings')
+    await flushPromises()
 
     expect(wrapper.get('h1').text()).toBe('Предстоящие бронирования')
-    expect(wrapper.text()).toContain('Здесь появится список предстоящих бронирований владельца.')
+    expect(wrapper.text()).toContain('Московское время (Europe/Moscow)')
+    expect(wrapper.text()).toContain('Предстоящих бронирований нет')
   })
 })

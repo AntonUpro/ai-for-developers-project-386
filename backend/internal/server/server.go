@@ -52,10 +52,12 @@ type BookingIntervalsStore interface {
 	ListBookedIntervals(ctx context.Context, from, to time.Time) ([]calendar.Interval, error)
 }
 
-// BookingStore создаёт Бронирование транзакцией и читает его по UUID.
+// BookingStore создаёт Бронирование транзакцией, читает его по UUID
+// и возвращает предстоящие Бронирования.
 type BookingStore interface {
 	BeginBooking(ctx context.Context) (store.BookingTx, error)
 	GetBooking(ctx context.Context, id pgtype.UUID) (store.GetBookingRow, error)
+	ListBookings(ctx context.Context, now time.Time) ([]store.ListBookingsRow, error)
 }
 
 // Deps — зависимости HTTP-приложения.
@@ -287,6 +289,32 @@ func (s Server) CreateBooking(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ListBookings отвечает на GET /api/bookings.
+func (s Server) ListBookings(w http.ResponseWriter, r *http.Request) {
+	if s.bookings == nil {
+		log.Printf("list bookings: store is not configured")
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", internalErrorMessage)
+		return
+	}
+
+	// Текущий момент фиксируется один раз на весь запрос.
+	now := s.clock.Now()
+
+	items, err := s.bookings.ListBookings(r.Context(), now)
+	if err != nil {
+		log.Printf("list bookings: %v", err)
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", internalErrorMessage)
+		return
+	}
+
+	result := make([]api.Booking, 0, len(items))
+	for _, item := range items {
+		result = append(result, toAPIBooking(store.GetBookingRow(item)))
+	}
+
+	writeJSON(w, http.StatusOK, result)
+}
+
 // GetBooking отвечает на GET /api/bookings/{bookingId}.
 func (s Server) GetBooking(w http.ResponseWriter, r *http.Request, bookingId openapi_types.UUID) {
 	if s.bookings == nil {
@@ -306,6 +334,12 @@ func (s Server) GetBooking(w http.ResponseWriter, r *http.Request, bookingId ope
 		return
 	}
 
+	writeJSON(w, http.StatusOK, toAPIBooking(booking))
+}
+
+// toAPIBooking преобразует строку Бронирования с вложенным Типом события
+// в представление API.
+func toAPIBooking(booking store.GetBookingRow) api.Booking {
 	eventType := store.EventType{
 		ID:              booking.EventTypeID,
 		Name:            booking.EventTypeName,
@@ -313,14 +347,14 @@ func (s Server) GetBooking(w http.ResponseWriter, r *http.Request, bookingId ope
 		DurationMinutes: booking.EventTypeDurationMinutes,
 	}
 
-	writeJSON(w, http.StatusOK, api.Booking{
+	return api.Booking{
 		Id:         openapi_types.UUID(booking.ID.Bytes),
 		EventType:  toAPIEventType(eventType),
 		GuestName:  booking.GuestName,
 		GuestEmail: booking.GuestEmail,
 		StartAt:    booking.StartAt.Time.UTC(),
 		EndAt:      booking.EndAt.Time.UTC(),
-	})
+	}
 }
 
 // writeBookingWriteError преобразует ошибки записи Бронирования в ответы API.

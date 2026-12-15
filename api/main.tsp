@@ -116,6 +116,13 @@ op createEventType(@body body: CreateEventTypeRequest): {
 };
 
 @route("/bookings")
+@get
+op listBookings(): Booking[] | {
+  @statusCode statusCode: 500;
+  @body body: ErrorResponse;
+};
+
+@route("/bookings")
 @post
 op createBooking(@body body: CreateBookingRequest): {
   @statusCode statusCode: 201;

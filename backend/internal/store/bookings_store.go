@@ -43,6 +43,12 @@ func (b *Bookings) GetBooking(ctx context.Context, id pgtype.UUID) (GetBookingRo
 	return New(b.pool).GetBooking(ctx, id)
 }
 
+// ListBookings возвращает предстоящие Бронирования, начиная строго после now,
+// вместе с вложенным Типом события, по возрастанию startAt.
+func (b *Bookings) ListBookings(ctx context.Context, now time.Time) ([]ListBookingsRow, error) {
+	return New(b.pool).ListBookings(ctx, timestamptz(now))
+}
+
 // ListBookedIntervals возвращает Бронирования, пересекающиеся с диапазоном
 // [from, to), в виде полуоткрытых интервалов.
 func (b *Bookings) ListBookedIntervals(ctx context.Context, from, to time.Time) ([]calendar.Interval, error) {

@@ -112,6 +112,52 @@ test('два контекста конфликтуют за Слот, второ
   await secondContext.close()
 })
 
+test('desktop 1440×1100: Владелец видит Бронирование Гостя в предстоящем списке', async ({
+  browser,
+}) => {
+  const desktop = { width: 1440, height: 1100 }
+  const ownerContext = await browser.newContext({ viewport: desktop })
+  const ownerPage = await ownerContext.newPage()
+  await createEventTypeThroughOwnerUI(ownerPage)
+
+  const guestContext = await browser.newContext({ viewport: desktop })
+  const guestPage = await guestContext.newPage()
+  await openBookingPage(guestPage)
+
+  await guestPage.locator(`[data-start-at="${firstSlot}"]`).click()
+  await fillGuestData(guestPage, 'Гость Владельца', 'owner-guest@example.com')
+  await submitBooking(guestPage)
+  await expectConfirmation(guestPage)
+
+  const bookingId = await guestPage.locator('.booking-confirmation code').innerText()
+  expect(bookingId).toMatch(uuidPattern)
+
+  await ownerPage.goto('/bookings')
+  await expect(
+    ownerPage.getByRole('heading', { name: 'Предстоящие бронирования' }),
+  ).toBeVisible()
+  await expect(ownerPage.getByText('Московское время (Europe/Moscow)')).toBeVisible()
+  await expect(ownerPage.locator('.bookings-group__title')).toHaveText(
+    '15 июня 2026, понедельник',
+  )
+
+  const cards = ownerPage.locator('.booking-card')
+  await expect(cards).toHaveCount(1)
+  await expect(cards.first()).toContainText(eventTypeName)
+  await expect(cards.first()).toContainText('09:30–10:00')
+  await expect(cards.first()).toContainText('30 минут')
+  await expect(cards.first()).toContainText('Гость Владельца')
+  await expect(cards.first().locator('a')).toHaveAttribute(
+    'href',
+    'mailto:owner-guest@example.com',
+  )
+  await expect(ownerPage.locator('.bookings-list')).not.toContainText(bookingId)
+  await expectNoHorizontalOverflow(ownerPage)
+
+  await ownerContext.close()
+  await guestContext.close()
+})
+
 test.describe('mobile 390×844', () => {
   test.use({ viewport: { width: 390, height: 844 } })
 

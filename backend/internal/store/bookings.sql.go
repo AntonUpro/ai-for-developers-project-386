@@ -135,3 +135,62 @@ func (q *Queries) ListBookedIntervals(ctx context.Context, arg ListBookedInterva
 	}
 	return items, nil
 }
+
+const listBookings = `-- name: ListBookings :many
+SELECT
+    b.id,
+    b.event_type_id,
+    b.guest_name,
+    b.guest_email,
+    b.start_at,
+    b.end_at,
+    e.name AS event_type_name,
+    e.description AS event_type_description,
+    e.duration_minutes AS event_type_duration_minutes
+FROM bookings b
+JOIN event_types e ON e.id = b.event_type_id
+WHERE b.start_at > $1
+ORDER BY b.start_at
+`
+
+type ListBookingsRow struct {
+	ID                       pgtype.UUID
+	EventTypeID              string
+	GuestName                string
+	GuestEmail               string
+	StartAt                  pgtype.Timestamptz
+	EndAt                    pgtype.Timestamptz
+	EventTypeName            string
+	EventTypeDescription     pgtype.Text
+	EventTypeDurationMinutes int32
+}
+
+func (q *Queries) ListBookings(ctx context.Context, now pgtype.Timestamptz) ([]ListBookingsRow, error) {
+	rows, err := q.db.Query(ctx, listBookings, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListBookingsRow{}
+	for rows.Next() {
+		var i ListBookingsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.EventTypeID,
+			&i.GuestName,
+			&i.GuestEmail,
+			&i.StartAt,
+			&i.EndAt,
+			&i.EventTypeName,
+			&i.EventTypeDescription,
+			&i.EventTypeDurationMinutes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

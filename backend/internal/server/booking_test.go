@@ -434,6 +434,17 @@ func TestBookingDependencyFailuresReturnInternalError(t *testing.T) {
 		handler.ServeHTTP(res, req)
 		assertInternalError(t, req, res)
 	})
+
+	t.Run("list bookings", func(t *testing.T) {
+		handler := newBookingTestHandler(t, Deps{
+			Bookings: &fakeBookingStore{listErr: errors.New("database is down")},
+		})
+
+		req := httptest.NewRequest(http.MethodGet, "/api/bookings", nil)
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		assertInternalError(t, req, res)
+	})
 }
 
 func TestGetBookingNotFoundAndInvalidUUID(t *testing.T) {
@@ -461,6 +472,95 @@ func TestGetBookingNotFoundAndInvalidUUID(t *testing.T) {
 		}
 		assertErrorCode(t, req, res, "VALIDATION_ERROR", validationErrorMessage)
 	})
+}
+
+func TestListBookingsReturnsOnlyUpcomingSortedWithEventTypes(t *testing.T) {
+	t.Parallel()
+
+	pool := testdbPool(t)
+	insertEventTypeWithDescription(t, pool, "consultation-30", "Консультация", ptr("Разберём задачу."), 30)
+	insertEventTypeWithDescription(t, pool, "deep-60", "Глубокий разбор", nil, 60)
+
+	insertBookingRow(t, pool, "consultation-30", "Прошедший", "past@example.com", "2026-06-15T05:00:00Z", "2026-06-15T05:30:00Z")
+	insertBookingRow(t, pool, "consultation-30", "Текущий", "now@example.com", "2026-06-15T06:00:00Z", "2026-06-15T06:30:00Z")
+	insertBookingRow(t, pool, "deep-60", "Второй", "second@example.com", "2026-06-15T07:00:00Z", "2026-06-15T08:00:00Z")
+	insertBookingRow(t, pool, "consultation-30", "Первый", "first@example.com", "2026-06-15T06:30:00Z", "2026-06-15T07:00:00Z")
+
+	handler := newBookingHandler(t, pool, fixedMoment(t, "2026-06-15T06:00:00Z"))
+	req := httptest.NewRequest(http.MethodGet, "/api/bookings", nil)
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body = %s", res.Code, http.StatusOK, res.Body.String())
+	}
+	var got []api.Booking
+	if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("len(bookings) = %d, want 2; body = %s", len(got), res.Body.String())
+	}
+
+	if got[0].GuestName != "Первый" || got[0].GuestEmail != "first@example.com" {
+		t.Fatalf("first booking guest = %#v, want Первый", got[0])
+	}
+	assertEventType(t, got[0].EventType, "consultation-30", "Консультация", ptr("Разберём задачу."), 30)
+	if got := got[0].StartAt.Format(time.RFC3339); got != "2026-06-15T06:30:00Z" {
+		t.Fatalf("first startAt = %s, want 2026-06-15T06:30:00Z", got)
+	}
+	if got := got[0].EndAt.Format(time.RFC3339); got != "2026-06-15T07:00:00Z" {
+		t.Fatalf("first endAt = %s, want 2026-06-15T07:00:00Z", got)
+	}
+
+	if got[1].GuestName != "Второй" || got[1].GuestEmail != "second@example.com" {
+		t.Fatalf("second booking guest = %#v, want Второй", got[1])
+	}
+	assertEventType(t, got[1].EventType, "deep-60", "Глубокий разбор", nil, 60)
+	if got := got[1].StartAt.Format(time.RFC3339); got != "2026-06-15T07:00:00Z" {
+		t.Fatalf("second startAt = %s, want 2026-06-15T07:00:00Z", got)
+	}
+	if got := got[1].EndAt.Format(time.RFC3339); got != "2026-06-15T08:00:00Z" {
+		t.Fatalf("second endAt = %s, want 2026-06-15T08:00:00Z", got)
+	}
+	if got[0].Id.String() == "00000000-0000-0000-0000-000000000000" {
+		t.Fatalf("first booking id is empty")
+	}
+	if !got[0].StartAt.Before(got[1].StartAt) {
+		t.Fatalf("bookings are not sorted by startAt: %s, %s", got[0].StartAt, got[1].StartAt)
+	}
+
+	var stored int
+	if err := pool.QueryRow(context.Background(), "SELECT count(*) FROM bookings").Scan(&stored); err != nil {
+		t.Fatalf("count bookings: %v", err)
+	}
+	if stored != 4 {
+		t.Fatalf("stored bookings = %d, want 4; past and current bookings must remain", stored)
+	}
+
+	assertOpenAPIResponse(t, req, res)
+}
+
+func TestListBookingsEmpty(t *testing.T) {
+	t.Parallel()
+
+	pool := testdbPool(t)
+	handler := newBookingHandler(t, pool, fixedMoment(t, "2026-06-15T06:00:00Z"))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/bookings", nil)
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body = %s", res.Code, http.StatusOK, res.Body.String())
+	}
+	if got, want := strings.TrimSpace(res.Body.String()), `[]`; got != want {
+		t.Fatalf("body = %s, want %s", got, want)
+	}
+	if got := res.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("Content-Type = %q, want application/json", got)
+	}
+	assertOpenAPIResponse(t, req, res)
 }
 
 func newBookingHandler(t *testing.T, pool *pgxpool.Pool, now time.Time) http.Handler {
@@ -496,6 +596,28 @@ func insertEventTypeWithDescription(t *testing.T, pool *pgxpool.Pool, id, name s
 	if err != nil {
 		t.Fatalf("seed event type %q: %v", id, err)
 	}
+}
+
+func insertBookingRow(t *testing.T, pool *pgxpool.Pool, eventTypeID, guestName, guestEmail, startAt, endAt string) {
+	t.Helper()
+	if _, err := insertBookingRawValues(pool, eventTypeID, guestName, guestEmail, startAt, endAt); err != nil {
+		t.Fatalf("seed booking %q: %v", guestName, err)
+	}
+}
+
+func insertBookingRawValues(pool *pgxpool.Pool, eventTypeID, guestName, guestEmail, startAt, endAt string) (pgconn.CommandTag, error) {
+	start, err := time.Parse(time.RFC3339, startAt)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	end, err := time.Parse(time.RFC3339, endAt)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return pool.Exec(context.Background(), `
+		INSERT INTO bookings (event_type_id, guest_name, guest_email, start_at, end_at)
+		VALUES ($1, $2, $3, $4, $5)
+	`, eventTypeID, guestName, guestEmail, start, end)
 }
 
 func postBooking(t *testing.T, handler http.Handler, body string) *httptest.ResponseRecorder {
@@ -539,6 +661,8 @@ func assertErrorCode(t *testing.T, req *http.Request, res *httptest.ResponseReco
 type fakeBookingStore struct {
 	beginErr error
 	getErr   error
+	listErr  error
+	listRows []store.ListBookingsRow
 	tx       *fakeBookingTx
 }
 
@@ -554,6 +678,10 @@ func (f *fakeBookingStore) BeginBooking(context.Context) (store.BookingTx, error
 
 func (f *fakeBookingStore) GetBooking(context.Context, pgtype.UUID) (store.GetBookingRow, error) {
 	return store.GetBookingRow{}, f.getErr
+}
+
+func (f *fakeBookingStore) ListBookings(context.Context, time.Time) ([]store.ListBookingsRow, error) {
+	return f.listRows, f.listErr
 }
 
 type fakeBookingTx struct {

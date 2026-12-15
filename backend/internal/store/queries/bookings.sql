@@ -18,6 +18,22 @@ FROM bookings b
 JOIN event_types e ON e.id = b.event_type_id
 WHERE b.id = $1;
 
+-- name: ListBookings :many
+SELECT
+    b.id,
+    b.event_type_id,
+    b.guest_name,
+    b.guest_email,
+    b.start_at,
+    b.end_at,
+    e.name AS event_type_name,
+    e.description AS event_type_description,
+    e.duration_minutes AS event_type_duration_minutes
+FROM bookings b
+JOIN event_types e ON e.id = b.event_type_id
+WHERE b.start_at > sqlc.arg(now)
+ORDER BY b.start_at;
+
 -- name: ListBookedIntervals :many
 SELECT start_at, end_at
 FROM bookings
