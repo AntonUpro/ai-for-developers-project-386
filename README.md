@@ -78,6 +78,12 @@ docker build -t calendar .
 docker run -p 8080:8080 -e DATABASE_URL='postgres://calendar:calendar@host.docker.internal:5432/calendar?sslmode=disable' calendar
 ```
 
+## Релизы
+
+Версии и журнал изменений формируются автоматически из Conventional Commits. Workflow `release-please` (`.github/workflows/release-please.yml`) запускается на push в `main`: `release-please` поддерживает открытый release PR с новой версией и `CHANGELOG.md`, обновляя его при каждом новом коммите. Конфигурация — `release-please-config.json` (`release-type: simple`) и `.release-please-manifest.json`, где хранится текущая версия начиная с `0.0.0`.
+
+Release PR сливается только вручную; после слияния workflow создаёт тег `vX.Y.Z` и GitHub Release. Публикация npm-пакета, Docker-образа и автоматический деплой не выполняются. Release PR, созданный `GITHUB_TOKEN`, не запускает `ci` — обязательная проверка проходит на `main` и на обычных PR.
+
 ---
 
 <details>
