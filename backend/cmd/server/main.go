@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/AntonUpro/ai-for-developers-project-386/backend/internal/calendar"
 	"github.com/AntonUpro/ai-for-developers-project-386/backend/internal/database"
@@ -31,6 +32,17 @@ func main() {
 		log.Fatal("DATABASE_URL is required")
 	}
 
+	// TEST_FIXED_NOW позволяет browser-тестам зафиксировать момент времени.
+	// В production переменная не задаётся и используются системные часы.
+	var clock calendar.Clock = calendar.SystemClock{}
+	if fixed := os.Getenv("TEST_FIXED_NOW"); fixed != "" {
+		parsed, err := time.Parse(time.RFC3339, fixed)
+		if err != nil {
+			log.Fatalf("invalid TEST_FIXED_NOW: %v", err)
+		}
+		clock = fixedClock{now: parsed}
+	}
+
 	ctx := context.Background()
 	pool, err := database.Open(ctx, databaseURL)
 	if err != nil {
@@ -42,10 +54,13 @@ func main() {
 		log.Fatalf("migrate database: %v", err)
 	}
 
+	bookings := store.NewBookings(pool)
 	handler, err := server.New(staticDir, server.Deps{
-		EventTypes: store.New(pool),
-		Schedule:   calendar.NewSchedule(availability),
-		// BookedIntervals подключается вместе с таблицей bookings в тикете 04.
+		EventTypes:      store.New(pool),
+		BookedIntervals: bookings,
+		Bookings:        bookings,
+		Schedule:        calendar.NewSchedule(availability),
+		Clock:           clock,
 	})
 	if err != nil {
 		log.Fatalf("init server: %v", err)
@@ -53,4 +68,12 @@ func main() {
 
 	log.Printf("listening on :%s, static dir: %s", port, staticDir)
 	log.Fatal(http.ListenAndServe(":"+port, handler))
+}
+
+type fixedClock struct {
+	now time.Time
+}
+
+func (c fixedClock) Now() time.Time {
+	return c.now
 }

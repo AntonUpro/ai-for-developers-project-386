@@ -57,9 +57,20 @@ run = "cd backend && go test ./..."
 [tasks."test:frontend"]
 run = "npm --prefix frontend run test"
 
+[tasks."test:e2e"]
+description = "Production-сборка, реальные сервер и PostgreSQL, Playwright Chromium"
+run = [
+  "mise run build",
+  "npm --prefix frontend run test:e2e",
+]
+
 [tasks.test]
-description = "Все тесты"
-depends = ["test:backend", "test:frontend"]
+description = "Все тесты, включая browser E2E"
+run = [
+  "mise run test:backend",
+  "mise run test:frontend",
+  "mise run test:e2e",
+]
 
 [tasks."lint:backend"]
 run = "cd backend && golangci-lint run ./..."

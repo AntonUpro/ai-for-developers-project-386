@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { listEventTypes, listSlots, type EventType, type Slot } from '../api'
+import {
+  createBooking,
+  listEventTypes,
+  listSlots,
+  type Booking,
+  type CreateBookingError,
+  type EventType,
+  type Slot,
+} from '../api'
 
 const weekdayNames = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб']
 const monthNames = [
@@ -128,6 +136,17 @@ const selectedEventTypeId = ref('')
 const selectedDateKey = ref('')
 const selectedSlotStartAt = ref<string | null>(null)
 
+const guestName = ref('')
+const guestEmail = ref('')
+const submitted = ref(false)
+const bookingSubmitting = ref(false)
+const guestErrors = ref<{ guestName: string; guestEmail: string }>({ guestName: '', guestEmail: '' })
+const slotError = ref('')
+const bookingError = ref('')
+const bookingConflict = ref<'SLOT_OCCUPIED' | 'SLOT_UNAVAILABLE' | null>(null)
+const confirmedBooking = ref<Booking | null>(null)
+const confirmationRef = ref<HTMLElement | null>(null)
+
 const todayKey = ref(moscowDateKey(new Date()))
 let slotsRequest = 0
 
@@ -190,6 +209,39 @@ const summaryTime = computed(() => {
   }
   return `${formatMoscowTime(selectedSlot.value.startAt)}–${formatMoscowTime(selectedSlot.value.endAt)}`
 })
+
+function charLength(value: string): number {
+  return Array.from(value).length
+}
+
+function validateGuestData(): { guestName: string; guestEmail: string } {
+  const errors = { guestName: '', guestEmail: '' }
+
+  const name = guestName.value.trim()
+  if (name === '') {
+    errors.guestName = 'Укажите имя.'
+  } else if (charLength(name) > 100) {
+    errors.guestName = 'Имя должно содержать не больше 100 символов.'
+  }
+
+  const email = guestEmail.value.trim()
+  if (email === '') {
+    errors.guestEmail = 'Укажите email.'
+  } else if (charLength(email) > 254) {
+    errors.guestEmail = 'Email должен содержать не больше 254 символов.'
+  } else if (!/^[^\s@]+@[^\s@]+$/.test(email)) {
+    errors.guestEmail = 'Укажите корректный email.'
+  }
+
+  return errors
+}
+
+function revalidateGuestData() {
+  if (!submitted.value) {
+    return
+  }
+  guestErrors.value = validateGuestData()
+}
 
 function chooseDate(preferCurrent: boolean) {
   const current = selectedDateKey.value
@@ -292,17 +344,22 @@ function retryEventTypes() {
 }
 
 function refreshSlots() {
-  if (slotsLoading.value) {
+  if (slotsLoading.value || bookingSubmitting.value) {
     return
   }
+  bookingConflict.value = null
+  slotError.value = ''
   todayKey.value = moscowDateKey(new Date())
   void loadSlots(true)
 }
 
 function selectEventType(eventTypeId: string) {
-  if (eventTypeId === selectedEventTypeId.value) {
+  if (bookingSubmitting.value || eventTypeId === selectedEventTypeId.value) {
     return
   }
+  bookingConflict.value = null
+  bookingError.value = ''
+  slotError.value = ''
   selectedEventTypeId.value = eventTypeId
   selectedDateKey.value = ''
   selectedSlotStartAt.value = null
@@ -310,15 +367,126 @@ function selectEventType(eventTypeId: string) {
 }
 
 function selectDate(key: string) {
-  if (key === selectedDateKey.value) {
+  if (bookingSubmitting.value || key === selectedDateKey.value) {
     return
   }
+  bookingConflict.value = null
+  bookingError.value = ''
+  slotError.value = ''
   selectedDateKey.value = key
   selectedSlotStartAt.value = null
 }
 
 function selectSlot(startAt: string) {
+  if (bookingSubmitting.value) {
+    return
+  }
+  bookingConflict.value = null
+  bookingError.value = ''
+  slotError.value = ''
   selectedSlotStartAt.value = startAt
+}
+
+const bookingErrorMessage = 'Не удалось создать Бронирование. Попробуйте ещё раз.'
+const slotOccupiedMessage = 'Это время уже занято. Выберите другой Слот.'
+const slotUnavailableMessage = 'Выбранный Слот больше недоступен. Обновите список и выберите другое время.'
+
+function handleBookingError(error: CreateBookingError | undefined) {
+  if (error === undefined) {
+    bookingError.value = bookingErrorMessage
+    return
+  }
+
+  if (error.code === 'SLOT_OCCUPIED' || error.code === 'SLOT_UNAVAILABLE') {
+    bookingConflict.value = error.code
+    bookingError.value = ''
+    slotError.value = ''
+    selectedSlotStartAt.value = null
+    void loadSlots(true)
+    return
+  }
+
+  if (error.code === 'VALIDATION_ERROR') {
+    let mapped = false
+    for (const fieldError of error.fieldErrors ?? []) {
+      if (fieldError.field === 'guestName') {
+        guestErrors.value = { ...guestErrors.value, guestName: fieldError.message }
+        mapped = true
+      } else if (fieldError.field === 'guestEmail') {
+        guestErrors.value = { ...guestErrors.value, guestEmail: fieldError.message }
+        mapped = true
+      } else if (fieldError.field === 'startAt' || fieldError.field === 'eventTypeId') {
+        slotError.value = fieldError.message
+        mapped = true
+      }
+    }
+    if (!mapped) {
+      bookingError.value = error.message || bookingErrorMessage
+    }
+    return
+  }
+
+  bookingError.value = bookingErrorMessage
+}
+
+async function submitBooking() {
+  if (bookingSubmitting.value) {
+    return
+  }
+
+  submitted.value = true
+  bookingError.value = ''
+  bookingConflict.value = null
+  guestErrors.value = validateGuestData()
+  slotError.value = selectedSlot.value === null ? 'Выберите Слот.' : ''
+
+  if (guestErrors.value.guestName !== '' || guestErrors.value.guestEmail !== '' || slotError.value !== '') {
+    return
+  }
+
+  const eventType = selectedEventType.value
+  const slot = selectedSlot.value
+  if (eventType === null || slot === null) {
+    return
+  }
+
+  bookingSubmitting.value = true
+  try {
+    const result = await createBooking({
+      body: {
+        eventTypeId: eventType.id,
+        startAt: slot.startAt,
+        guestName: guestName.value.trim(),
+        guestEmail: guestEmail.value.trim(),
+      },
+    })
+
+    if (result.error !== undefined || result.data === undefined) {
+      handleBookingError(result.error)
+      return
+    }
+
+    confirmedBooking.value = result.data
+    await nextTick()
+    confirmationRef.value?.focus()
+  } catch {
+    bookingError.value = bookingErrorMessage
+  } finally {
+    bookingSubmitting.value = false
+  }
+}
+
+function startNewBooking() {
+  confirmedBooking.value = null
+  guestName.value = ''
+  guestEmail.value = ''
+  submitted.value = false
+  guestErrors.value = { guestName: '', guestEmail: '' }
+  slotError.value = ''
+  bookingError.value = ''
+  bookingConflict.value = null
+  selectedSlotStartAt.value = null
+  void loadEventTypes()
 }
 
 onMounted(() => {
@@ -343,13 +511,19 @@ async function focusFirstEventType() {
       <h1 id="booking-title">
         Запись на звонок
       </h1>
-      <p class="booking-page__description">
+      <p
+        v-if="confirmedBooking === null"
+        class="booking-page__description"
+      >
         Выберите Тип события, дату и Слот. Время указано московское
         (<span class="booking-page__timezone">Europe/Moscow</span>).
       </p>
     </header>
 
-    <div class="booking-page__layout">
+    <div
+      v-if="confirmedBooking === null"
+      class="booking-page__layout"
+    >
       <section
         class="booking-panel"
         aria-labelledby="event-types-panel-title"
@@ -551,6 +725,29 @@ async function focusFirstEventType() {
           </div>
         </dl>
 
+        <p
+          v-if="bookingConflict === 'SLOT_OCCUPIED'"
+          class="booking-panel__state booking-panel__state--error"
+          role="alert"
+        >
+          {{ slotOccupiedMessage }}
+        </p>
+        <div
+          v-else-if="bookingConflict === 'SLOT_UNAVAILABLE'"
+          class="booking-panel__state booking-panel__state--error"
+          role="alert"
+        >
+          <p>{{ slotUnavailableMessage }}</p>
+          <button
+            type="button"
+            class="booking-button booking-button--secondary"
+            :disabled="slotsLoading || bookingSubmitting"
+            @click="refreshSlots"
+          >
+            Обновить список
+          </button>
+        </div>
+
         <template v-if="eventTypesLoading">
           <div
             class="booking-skeleton"
@@ -672,7 +869,15 @@ async function focusFirstEventType() {
           </div>
 
           <p
-            v-if="selectedSlotStartAt === null"
+            v-if="slotError !== ''"
+            id="booking-slot-error"
+            class="form-field__error"
+            role="alert"
+          >
+            {{ slotError }}
+          </p>
+          <p
+            v-else-if="selectedSlotStartAt === null"
             class="booking-slots__hint"
             role="status"
           >
@@ -686,8 +891,153 @@ async function focusFirstEventType() {
         >
           Выберите дату в календаре.
         </p>
+
+        <form
+          v-if="selectedEventType !== null && slotsLoaded && slots.length > 0"
+          class="booking-form"
+          novalidate
+          @submit.prevent="submitBooking"
+        >
+          <h3 class="booking-form__title">
+            Ваши данные
+          </h3>
+
+          <div class="form-field">
+            <label
+              class="form-field__label"
+              for="booking-guest-name"
+            >
+              Имя
+            </label>
+            <input
+              id="booking-guest-name"
+              v-model="guestName"
+              class="form-field__input"
+              type="text"
+              name="guestName"
+              autocomplete="name"
+              :disabled="bookingSubmitting"
+              :aria-invalid="guestErrors.guestName !== ''"
+              :aria-describedby="guestErrors.guestName !== '' ? 'booking-guest-name-error' : undefined"
+              @input="revalidateGuestData"
+            >
+            <p
+              v-if="guestErrors.guestName !== ''"
+              id="booking-guest-name-error"
+              class="form-field__error"
+              role="alert"
+            >
+              {{ guestErrors.guestName }}
+            </p>
+          </div>
+
+          <div class="form-field">
+            <label
+              class="form-field__label"
+              for="booking-guest-email"
+            >
+              Email
+            </label>
+            <input
+              id="booking-guest-email"
+              v-model="guestEmail"
+              class="form-field__input"
+              type="email"
+              name="guestEmail"
+              autocomplete="email"
+              :disabled="bookingSubmitting"
+              :aria-invalid="guestErrors.guestEmail !== ''"
+              :aria-describedby="guestErrors.guestEmail !== '' ? 'booking-guest-email-error' : undefined"
+              @input="revalidateGuestData"
+            >
+            <p
+              v-if="guestErrors.guestEmail !== ''"
+              id="booking-guest-email-error"
+              class="form-field__error"
+              role="alert"
+            >
+              {{ guestErrors.guestEmail }}
+            </p>
+          </div>
+
+          <p
+            v-if="bookingError !== ''"
+            class="booking-form__error"
+            role="alert"
+          >
+            {{ bookingError }}
+          </p>
+
+          <button
+            type="submit"
+            class="booking-button booking-button--primary"
+            :disabled="bookingSubmitting"
+          >
+            {{ bookingSubmitting ? 'Создание…' : 'Забронировать' }}
+          </button>
+        </form>
       </section>
     </div>
+
+    <section
+      v-if="confirmedBooking !== null"
+      class="booking-confirmation"
+      aria-labelledby="booking-confirmation-title"
+    >
+      <h2
+        id="booking-confirmation-title"
+        ref="confirmationRef"
+        tabindex="-1"
+      >
+        Бронирование подтверждено
+      </h2>
+      <p class="booking-confirmation__lead">
+        Время указано московское (<span class="booking-page__timezone">Europe/Moscow</span>).
+      </p>
+
+      <dl class="booking-confirmation__details">
+        <div class="booking-confirmation__row">
+          <dt>Тип события</dt>
+          <dd>{{ confirmedBooking.eventType.name }}</dd>
+        </div>
+        <div class="booking-confirmation__row">
+          <dt>Дата</dt>
+          <dd>{{ formatLongDate(moscowDateKey(new Date(confirmedBooking.startAt))) }}</dd>
+        </div>
+        <div class="booking-confirmation__row">
+          <dt>Время</dt>
+          <dd>
+            {{ formatMoscowTime(confirmedBooking.startAt) }}–{{ formatMoscowTime(confirmedBooking.endAt) }}
+          </dd>
+        </div>
+        <div class="booking-confirmation__row">
+          <dt>Длительность</dt>
+          <dd>{{ formatDuration(confirmedBooking.eventType.durationMinutes) }}</dd>
+        </div>
+        <div class="booking-confirmation__row">
+          <dt>Имя</dt>
+          <dd>{{ confirmedBooking.guestName }}</dd>
+        </div>
+        <div class="booking-confirmation__row">
+          <dt>Email</dt>
+          <dd>{{ confirmedBooking.guestEmail }}</dd>
+        </div>
+        <div class="booking-confirmation__row">
+          <dt>UUID Бронирования</dt>
+          <dd>
+            <code class="booking-confirmation__uuid">{{ confirmedBooking.id }}</code>
+          </dd>
+        </div>
+      </dl>
+
+      <button
+        type="button"
+        class="booking-button booking-button--primary"
+        @click="startNewBooking"
+      >
+        Создать ещё одно Бронирование
+      </button>
+    </section>
   </section>
 </template>
 
@@ -1044,6 +1394,129 @@ async function focusFirstEventType() {
   box-shadow: inset 0 0 0 1px var(--color-accent);
 }
 
+.booking-form {
+  display: grid;
+  gap: 1rem;
+  padding-top: 1.25rem;
+  margin-top: 1.25rem;
+  border-top: 1px solid var(--color-border);
+}
+
+.booking-form__title {
+  margin: 0;
+  font-size: 1.0625rem;
+}
+
+.form-field {
+  display: grid;
+  gap: 0.375rem;
+}
+
+.form-field__label {
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.form-field__input {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.625rem 0.75rem;
+  font: inherit;
+  background: #fff;
+  border: 1px solid var(--color-border);
+  border-radius: 0.625rem;
+}
+
+.form-field__input:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.form-field__error {
+  margin: 0;
+  color: #b42318;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+.booking-form__error {
+  padding: 0.75rem 1rem;
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  background: #fff7f4;
+  border: 1px solid #f3b7a4;
+  border-radius: 0.75rem;
+}
+
+.booking-confirmation {
+  max-width: 38rem;
+  padding: 2rem;
+  background: #fff;
+  border: 1px solid var(--color-border);
+  border-radius: 0.875rem;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 5%);
+}
+
+.booking-confirmation h2 {
+  margin: 0;
+  font-size: 1.75rem;
+  line-height: 1.25;
+}
+
+.booking-confirmation h2:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.booking-confirmation__lead {
+  margin: 0.5rem 0 1.5rem;
+  color: var(--color-muted);
+  font-size: 0.9375rem;
+}
+
+.booking-confirmation__details {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0 0 1.5rem;
+}
+
+.booking-confirmation__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  align-items: baseline;
+  justify-content: space-between;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.booking-confirmation__row:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.booking-confirmation__row dt {
+  color: var(--color-muted);
+  font-size: 0.8125rem;
+}
+
+.booking-confirmation__row dd {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 650;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.booking-confirmation__uuid {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
 .booking-skeleton {
   display: grid;
   gap: 0.75rem;
@@ -1150,6 +1623,14 @@ async function focusFirstEventType() {
 
   .calendar-day {
     min-height: 3rem;
+  }
+
+  .booking-confirmation {
+    padding: 1.25rem 1rem;
+  }
+
+  .booking-confirmation h2 {
+    font-size: 1.5rem;
   }
 }
 </style>

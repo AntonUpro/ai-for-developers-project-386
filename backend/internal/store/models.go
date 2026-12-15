@@ -8,6 +8,16 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type Booking struct {
+	ID          pgtype.UUID
+	EventTypeID string
+	GuestName   string
+	GuestEmail  string
+	StartAt     pgtype.Timestamptz
+	EndAt       pgtype.Timestamptz
+	TimeRange   pgtype.Range[pgtype.Timestamptz]
+}
+
 type EventType struct {
 	ID              string
 	Name            string

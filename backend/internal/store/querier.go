@@ -6,11 +6,16 @@ package store
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Querier interface {
+	CreateBooking(ctx context.Context, arg CreateBookingParams) (CreateBookingRow, error)
 	CreateEventType(ctx context.Context, arg CreateEventTypeParams) (EventType, error)
+	GetBooking(ctx context.Context, id pgtype.UUID) (GetBookingRow, error)
 	GetEventType(ctx context.Context, id string) (EventType, error)
+	ListBookedIntervals(ctx context.Context, arg ListBookedIntervalsParams) ([]ListBookedIntervalsRow, error)
 	ListEventTypes(ctx context.Context) ([]EventType, error)
 }
 

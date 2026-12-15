@@ -33,6 +33,33 @@ model ErrorResponse {
   fieldErrors?: FieldError[];
 }
 
+model Booking {
+  @format("uuid")
+  id: string;
+  eventType: EventType;
+  guestName: string;
+  guestEmail: string;
+  startAt: utcDateTime;
+  endAt: utcDateTime;
+}
+
+model CreateBookingRequest {
+  @minLength(1)
+  @maxLength(64)
+  @pattern("^[a-z0-9]+(?:-[a-z0-9]+)*$")
+  eventTypeId: string;
+
+  startAt: utcDateTime;
+
+  @minLength(1)
+  @maxLength(100)
+  guestName: string;
+
+  @minLength(1)
+  @maxLength(254)
+  guestEmail: string;
+}
+
 model CreateEventTypeRequest {
   @minLength(1)
   @maxLength(64)
@@ -82,6 +109,41 @@ op createEventType(@body body: CreateEventTypeRequest): {
   @body body: ErrorResponse;
 } | {
   @statusCode statusCode: 409;
+  @body body: ErrorResponse;
+} | {
+  @statusCode statusCode: 500;
+  @body body: ErrorResponse;
+};
+
+@route("/bookings")
+@post
+op createBooking(@body body: CreateBookingRequest): {
+  @statusCode statusCode: 201;
+  @body body: Booking;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ErrorResponse;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ErrorResponse;
+} | {
+  @statusCode statusCode: 409;
+  @body body: ErrorResponse;
+} | {
+  @statusCode statusCode: 500;
+  @body body: ErrorResponse;
+};
+
+@route("/bookings/{bookingId}")
+@get
+op getBooking(@path @format("uuid") bookingId: string): {
+  @statusCode statusCode: 200;
+  @body body: Booking;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ErrorResponse;
+} | {
+  @statusCode statusCode: 404;
   @body body: ErrorResponse;
 } | {
   @statusCode statusCode: 500;

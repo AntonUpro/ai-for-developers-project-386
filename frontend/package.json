@@ -9,14 +9,17 @@
     "preview": "vite preview",
     "test": "vitest run",
     "lint": "eslint .",
-    "typecheck": "vue-tsc -b"
+    "typecheck": "vue-tsc -b",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "vue": "^3.5.46",
     "vue-router": "^4.6.5"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@types/node": "^26.6.6",
+    "@types/pg": "^8.23.1",
     "@vitejs/plugin-vue": "^6.0.11",
     "@vue/eslint-config-typescript": "^14.9.0",
     "@vue/test-utils": "^2.6.0",
@@ -24,6 +27,7 @@
     "eslint": "^10.16.0",
     "eslint-plugin-vue": "^10.13.0",
     "jsdom": "^31.0.1",
+    "pg": "^8.23.1",
     "typescript": "~6.0.3",
     "vite": "^8.4.0",
     "vitest": "^5.1.2",

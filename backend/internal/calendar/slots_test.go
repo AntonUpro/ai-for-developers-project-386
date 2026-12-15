@@ -391,3 +391,56 @@ func assertNotContains(t *testing.T, values []string, unwanted string) {
 		}
 	}
 }
+
+func TestSlotAvailableRechecksGridAvailabilityAndWindow(t *testing.T) {
+	t.Parallel()
+
+	schedule := NewSchedule(DefaultAvailability())
+	now := mustRFC3339(t, "2026-06-15T06:00:00Z")
+	duration := 30 * time.Minute
+
+	tests := []struct {
+		name    string
+		startAt string
+		dur     time.Duration
+		want    bool
+	}{
+		{name: "grid slot", startAt: "2026-06-15T06:30:00Z", dur: duration, want: true},
+		{name: "last fitting slot", startAt: "2026-06-15T14:30:00Z", dur: duration, want: true},
+		{name: "start equals now", startAt: "2026-06-15T06:00:00Z", dur: duration},
+		{name: "past start", startAt: "2026-06-15T05:30:00Z", dur: duration},
+		{name: "off grid", startAt: "2026-06-15T06:35:00Z", dur: duration},
+		{name: "off grid seconds", startAt: "2026-06-15T06:30:30Z", dur: duration},
+		{name: "before availability", startAt: "2026-06-15T05:30:00Z", dur: duration},
+		{name: "outside availability", startAt: "2026-06-15T15:30:00Z", dur: duration},
+		{name: "ends after availability", startAt: "2026-06-15T14:30:00Z", dur: 60 * time.Minute},
+		{name: "weekend", startAt: "2026-06-20T06:30:00Z", dur: duration},
+		{name: "outside window", startAt: "2026-06-29T06:30:00Z", dur: duration},
+		{name: "empty interval", startAt: "2026-06-15T06:30:00Z", dur: 0},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			startAt := mustRFC3339(t, tt.startAt)
+			endAt := startAt.Add(tt.dur)
+			if got := schedule.SlotAvailable(now, startAt, endAt); got != tt.want {
+				t.Fatalf("SlotAvailable(%s, %s) = %v, want %v", startAt, endAt, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSlotAvailableAcceptsEveryComputedSlot(t *testing.T) {
+	t.Parallel()
+
+	schedule := NewSchedule(DefaultAvailability())
+	now := mustRFC3339(t, "2026-06-15T06:00:00Z")
+	duration := 45 * time.Minute
+
+	for _, slot := range schedule.Slots(now, duration, nil) {
+		if !schedule.SlotAvailable(now, slot.StartAt, slot.EndAt) {
+			t.Fatalf("computed slot %s–%s is rejected by SlotAvailable", slot.StartAt, slot.EndAt)
+		}
+	}
+}

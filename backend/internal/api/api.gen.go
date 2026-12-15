@@ -17,7 +17,26 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/go-chi/chi/v5"
 	"github.com/oapi-codegen/runtime"
+	openapi_types "github.com/oapi-codegen/runtime/types"
 )
+
+// Booking defines model for Booking.
+type Booking struct {
+	EndAt      time.Time          `json:"endAt"`
+	EventType  EventType          `json:"eventType"`
+	GuestEmail string             `json:"guestEmail"`
+	GuestName  string             `json:"guestName"`
+	Id         openapi_types.UUID `json:"id"`
+	StartAt    time.Time          `json:"startAt"`
+}
+
+// CreateBookingRequest defines model for CreateBookingRequest.
+type CreateBookingRequest struct {
+	EventTypeId string    `json:"eventTypeId"`
+	GuestEmail  string    `json:"guestEmail"`
+	GuestName   string    `json:"guestName"`
+	StartAt     time.Time `json:"startAt"`
+}
 
 // CreateEventTypeRequest defines model for CreateEventTypeRequest.
 type CreateEventTypeRequest struct {
@@ -59,11 +78,20 @@ type Slot struct {
 	StartAt time.Time `json:"startAt"`
 }
 
+// CreateBookingJSONRequestBody defines body for CreateBooking for application/json ContentType.
+type CreateBookingJSONRequestBody = CreateBookingRequest
+
 // CreateEventTypeJSONRequestBody defines body for CreateEventType for application/json ContentType.
 type CreateEventTypeJSONRequestBody = CreateEventTypeRequest
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+
+	// (POST /bookings)
+	CreateBooking(w http.ResponseWriter, r *http.Request)
+
+	// (GET /bookings/{bookingId})
+	GetBooking(w http.ResponseWriter, r *http.Request, bookingId openapi_types.UUID)
 
 	// (GET /event-types)
 	ListEventTypes(w http.ResponseWriter, r *http.Request)
@@ -80,6 +108,16 @@ type ServerInterface interface {
 
 // Unimplemented server implementation that returns http.StatusNotImplemented for each endpoint.
 type Unimplemented struct{}
+
+// (POST /bookings)
+func (_ Unimplemented) CreateBooking(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// (GET /bookings/{bookingId})
+func (_ Unimplemented) GetBooking(w http.ResponseWriter, r *http.Request, bookingId openapi_types.UUID) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
 
 // (GET /event-types)
 func (_ Unimplemented) ListEventTypes(w http.ResponseWriter, r *http.Request) {
@@ -109,6 +147,46 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(http.Handler) http.Handler
+
+// CreateBooking operation middleware
+func (siw *ServerInterfaceWrapper) CreateBooking(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateBooking(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetBooking operation middleware
+func (siw *ServerInterfaceWrapper) GetBooking(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "bookingId" -------------
+	var bookingId openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "bookingId", chi.URLParam(r, "bookingId"), &bookingId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bookingId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetBooking(w, r, bookingId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
 
 // ListEventTypes operation middleware
 func (siw *ServerInterfaceWrapper) ListEventTypes(w http.ResponseWriter, r *http.Request) {
@@ -293,6 +371,12 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	}
 
 	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/bookings", wrapper.CreateBooking)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/bookings/{bookingId}", wrapper.GetBooking)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/event-types", wrapper.ListEventTypes)
 	})
 	r.Group(func(r chi.Router) {
@@ -313,20 +397,23 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"zFZNb+M2EP0rxHQP/ZBj7a636OpSbIIUDZACRZJbkAKMOLaZSkOFHDlxDf/3gpQs25Li2EiQrE+mxBm+",
-	"mTfvUQtITV4YQmIHyQJcOsVchr8nFiXj6QyJr+YFXuB9iY79m8KaAi1rDPsUutTqgrUhv8zl4znShKeQ",
-	"fIzjOAIqs0zeZggJ2xIj4HmBkIBjq2kCywhUaaWP/ktTyVXOsbG5ZEhAE3/+BJHPqvMyh2T0WxxBrqla",
-	"fWnSaWKcoPX5tGrh+HUUQhpYERSSGS1BAv9cy8F/8eDrzS8//p4MmsVPP3+AHqgkc+wW2c7eCltGYPG+",
-	"1BYVJNceXp2oW/pNE2xu7zBlf+aptcZeoCsMOey2PzUqPO1gHWvMVAgO+zRjHv58sDiGBH4Yrpkf1rQP",
-	"/2hifIY6pbRWzv06R+fkpO+0VokB03p/b1WruXp2oF5lfp6akicZPoDDDbj7MbrR5U7xgbVeZHt3v0qx",
-	"u/1/osz8tLaPdyy5dM+fUe/rS32ZmR6XQFLfeIsaJRkHrEMPO8U6lpb3D+iiC9FRfWwXpo/QNDahUs1+",
-	"uuBEZkhKWnFszL+aJuLb32cQwQytC6MI8VF8FHt0pkCShYYEPodHwVCmoc4h+sEe+OPCeoKhCN+KMBdn",
-	"ChI4144bATjw4Ct5h5BPcVwJmxgpRMuiyHQa4od3rpJFJdm9lb3WW0fYvhdbmoOrKQpb+b2YSidcmaaI",
-	"CtWRj/5yIL6dsLbMrQfKJdoZWoGVJ/n3hXE9LW3dVlANBDo+Nmr+anCfuBOX2wPofWrZIfXj6zVtzeUB",
-	"3AlJSkhB+CAsOlPaFMOGW0QSaShMCemE9K/LjAPXo7fk2kN3Fd+pKTMlyLAoSaF17MHzRmmqRMFGaJrJ",
-	"TCvh5sTysYb89W0hryClhsaZTtmJB83TgDYtrUVi4e0ShRmHh1WJ7y+lZbTlVsMFrubqTC2HLjO828Eu",
-	"ww7vfVbmyOi/M64XoP1Z3g9XV2QCG4mhLZRoo7y2q9+8hTOG++rFpjiKR+8jFEleJWO9rQ9Ujci/j0Gb",
-	"Nh8cvfNUf4+8kO9dqOsTDiQ2/P4PAAD//w==",
+	"7Fjdb9s2EP9XiFsf9iHHSpoMq16Gtsi2AN0wNH0LMoARzzY7iVTJY9rM8P8+kJJlKaZsJ87HS/wkSry7",
+	"33387kjPIddlpRUqspDNweYzLHl4fKf1v1JN/WNldIWGJIYPqMRb8g8TbUpOkIHghCOSJUICdFMhZGDJ",
+	"eOFFAniNij6Ft3N4ZXACGXw3XpkdNzbHp+3GRQJTh5ZOSy4LL7amNHz+i5cY/SpFD55zUsSQWeKGdndl",
+	"kYDBL04aFJBdQNC5cq6LqQd/ZSdpQnfZqtZXnzEnj+W9QU7YxPwjfvHykdAvzZ0FD0v+7QOqKc0g+/k4",
+	"gVKq5fIwgYoToVGQwT8XfPRfOnpz+dP3v2ajdvHDj69iUelHvmPi6GTNxua8dGQP03Sr7H7p6IamG/KB",
+	"rAznoC3DwSwItLmRFUmt1t1ME1CuKPhVgZCRcRjxVDjDvfSfUjmqdbYeS0WvjyDxWmXpSsiOf6lDV69O",
+	"WnVSEU7RrOr9UapB3SeXMaaoOgW3XY/l4dQYbT6irbSyuB7+XIs47ScSCxGEwz5JWNptTee3VsZraFRy",
+	"Y/iNX5doLZ/GrN1yMWBa7Y961e2DGwvqQepnqEoGM3yHHHbg7pbRTpTXnA9ZiyLbOfq1is3h/wN54av1",
+	"tnlLnJzdbqPZF1N9Xmjae0zu1/22jxgvIdVEB08l+eqC97xAJbhhzdxhb/8+gwSu0dhQipAepAepR6cr",
+	"VLySkMHr8Co0lFnwc3xVC4dFpeuG6QMRqsIPqv5wgxo5WnqnxU1NaEWoghyvqkLmQXL82dZ0qKm6jcjR",
+	"Abrox8nTKbyoW0tAfJQePhiGpYfBbI/U8GmGrHGbzbhl1uU5okDBuBKMM4VfmUGrnckxbLhCVCwPTgnG",
+	"LeP+syvowKfjOE0fDHS/2w5At2iu0bBcu0IwpYk5JdBY8uCp45pwyEgzqa55IQWzN4r4twby8fNA5srj",
+	"ncg+UhRtuBt4b54W3jJiuVaTQuZk2VdJswAxd8agIuZbDjI9CS9rdwLWk6fM/nkdRqxHZNjQMn48b57O",
+	"xMIbmmKE/L8jrZhfccNLJPQT+mIO0lvwnWQ5XDJoNcJt5iYdl7ac7ReXayxPn5XlL6x9FNY+OxPCrWPk",
+	"q88OEuCDtNQe/izsWZk7nWp7V+n+ofauRfusIU42HihOO5fvxztSrN0Hn/hQ0cnly7Ei0qBe5vZ9utV4",
+	"3vnDZDG2habNHew87Nhlgvf/iRme4Q89s3fqjOGutndTfBmLmwtt1l62o/XU3MUf8YzWWLhjYsPv/wAA",
+	"AP//",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

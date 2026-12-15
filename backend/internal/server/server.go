@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/mail"
 	"regexp"
 	"strings"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	nethttpmiddleware "github.com/oapi-codegen/nethttp-middleware"
+	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
 const (
@@ -30,6 +32,9 @@ const (
 	validationErrorMessage   = "Проверьте корректность заполнения полей."
 	eventTypeExistsMessage   = "Тип события с таким id уже существует."
 	eventTypeNotFoundMessage = "Тип события не найден."
+	bookingNotFoundMessage   = "Бронирование не найдено."
+	slotOccupiedMessage      = "Это время уже занято. Выберите другой Слот."
+	slotUnavailableMessage   = "Выбранный Слот больше недоступен. Обновите список и выберите другое время."
 )
 
 var eventTypeIDPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
@@ -47,12 +52,18 @@ type BookingIntervalsStore interface {
 	ListBookedIntervals(ctx context.Context, from, to time.Time) ([]calendar.Interval, error)
 }
 
+// BookingStore создаёт Бронирование транзакцией и читает его по UUID.
+type BookingStore interface {
+	BeginBooking(ctx context.Context) (store.BookingTx, error)
+	GetBooking(ctx context.Context, id pgtype.UUID) (store.GetBookingRow, error)
+}
+
 // Deps — зависимости HTTP-приложения.
 type Deps struct {
 	EventTypes EventTypeStore
 	// BookedIntervals исключает существующие Бронирования из Слотов.
-	// Пока таблица bookings не создана (тикет 04), зависимость может быть nil.
 	BookedIntervals BookingIntervalsStore
+	Bookings        BookingStore
 	Schedule        *calendar.Schedule
 	Clock           calendar.Clock
 }
@@ -61,6 +72,7 @@ type Deps struct {
 type Server struct {
 	eventTypes      EventTypeStore
 	bookedIntervals BookingIntervalsStore
+	bookings        BookingStore
 	schedule        *calendar.Schedule
 	clock           calendar.Clock
 }
@@ -185,6 +197,257 @@ func (s Server) CreateEventType(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, toAPIEventType(created))
 }
 
+// CreateBooking отвечает на POST /api/bookings.
+func (s Server) CreateBooking(w http.ResponseWriter, r *http.Request) {
+	var raw createBookingRaw
+	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &typeErr) && typeErr.Field != "" {
+			writeFieldErrors(w, http.StatusBadRequest, "VALIDATION_ERROR", validationErrorMessage, []api.FieldError{
+				{Field: typeErr.Field, Message: "Некорректное значение поля."},
+			})
+			return
+		}
+		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", validationErrorMessage)
+		return
+	}
+
+	payload, parseErrors := parseCreateBooking(raw)
+	skip := make(map[string]bool, len(parseErrors))
+	for _, fieldError := range parseErrors {
+		skip[fieldError.Field] = true
+	}
+	input, fieldErrors := validateCreateBooking(payload, skip)
+	fieldErrors = append(parseErrors, fieldErrors...)
+	if len(fieldErrors) > 0 {
+		writeFieldErrors(w, http.StatusBadRequest, "VALIDATION_ERROR", validationErrorMessage, fieldErrors)
+		return
+	}
+
+	if s.bookings == nil {
+		log.Printf("create booking: store is not configured")
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", internalErrorMessage)
+		return
+	}
+
+	// Время фиксируется один раз на всё создание Бронирования.
+	now := s.clock.Now()
+
+	tx, err := s.bookings.BeginBooking(r.Context())
+	if err != nil {
+		log.Printf("begin create booking: %v", err)
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", internalErrorMessage)
+		return
+	}
+	defer func() {
+		_ = tx.Rollback(context.WithoutCancel(r.Context()))
+	}()
+
+	eventType, err := tx.GetEventType(r.Context(), input.eventTypeID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "EVENT_TYPE_NOT_FOUND", eventTypeNotFoundMessage)
+			return
+		}
+		log.Printf("get event type for booking: %v", err)
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", internalErrorMessage)
+		return
+	}
+
+	endAt := input.startAt.Add(time.Duration(eventType.DurationMinutes) * time.Minute)
+	if !s.schedule.SlotAvailable(now, input.startAt, endAt) {
+		writeError(w, http.StatusConflict, "SLOT_UNAVAILABLE", slotUnavailableMessage)
+		return
+	}
+
+	created, err := tx.CreateBooking(r.Context(), store.CreateBookingParams{
+		EventTypeID: eventType.ID,
+		GuestName:   input.guestName,
+		GuestEmail:  input.guestEmail,
+		StartAt:     pgtype.Timestamptz{Time: input.startAt, Valid: true},
+		EndAt:       pgtype.Timestamptz{Time: endAt, Valid: true},
+	})
+	if err != nil {
+		writeBookingWriteError(w, err)
+		return
+	}
+
+	if err := tx.Commit(r.Context()); err != nil {
+		writeBookingWriteError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, api.Booking{
+		Id:         openapi_types.UUID(created.ID.Bytes),
+		EventType:  toAPIEventType(eventType),
+		GuestName:  created.GuestName,
+		GuestEmail: created.GuestEmail,
+		StartAt:    created.StartAt.Time.UTC(),
+		EndAt:      created.EndAt.Time.UTC(),
+	})
+}
+
+// GetBooking отвечает на GET /api/bookings/{bookingId}.
+func (s Server) GetBooking(w http.ResponseWriter, r *http.Request, bookingId openapi_types.UUID) {
+	if s.bookings == nil {
+		log.Printf("get booking: store is not configured")
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", internalErrorMessage)
+		return
+	}
+
+	booking, err := s.bookings.GetBooking(r.Context(), pgtype.UUID{Bytes: [16]byte(bookingId), Valid: true})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "BOOKING_NOT_FOUND", bookingNotFoundMessage)
+			return
+		}
+		log.Printf("get booking: %v", err)
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", internalErrorMessage)
+		return
+	}
+
+	eventType := store.EventType{
+		ID:              booking.EventTypeID,
+		Name:            booking.EventTypeName,
+		Description:     booking.EventTypeDescription,
+		DurationMinutes: booking.EventTypeDurationMinutes,
+	}
+
+	writeJSON(w, http.StatusOK, api.Booking{
+		Id:         openapi_types.UUID(booking.ID.Bytes),
+		EventType:  toAPIEventType(eventType),
+		GuestName:  booking.GuestName,
+		GuestEmail: booking.GuestEmail,
+		StartAt:    booking.StartAt.Time.UTC(),
+		EndAt:      booking.EndAt.Time.UTC(),
+	})
+}
+
+// writeBookingWriteError преобразует ошибки записи Бронирования в ответы API.
+func writeBookingWriteError(w http.ResponseWriter, err error) {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch {
+		case pgErr.Code == "23P01" && pgErr.ConstraintName == "bookings_no_overlap":
+			writeError(w, http.StatusConflict, "SLOT_OCCUPIED", slotOccupiedMessage)
+			return
+		case pgErr.Code == "40P01":
+			writeError(w, http.StatusConflict, "SLOT_OCCUPIED", slotOccupiedMessage)
+			return
+		case pgErr.Code == "23514":
+			writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", validationErrorMessage)
+			return
+		case pgErr.Code == "23503":
+			writeError(w, http.StatusNotFound, "EVENT_TYPE_NOT_FOUND", eventTypeNotFoundMessage)
+			return
+		}
+	}
+	log.Printf("create booking: %v", err)
+	writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", internalErrorMessage)
+}
+
+type bookingInput struct {
+	eventTypeID string
+	startAt     time.Time
+	guestName   string
+	guestEmail  string
+}
+
+type createBookingRaw struct {
+	EventTypeId json.RawMessage `json:"eventTypeId"`
+	StartAt     json.RawMessage `json:"startAt"`
+	GuestName   json.RawMessage `json:"guestName"`
+	GuestEmail  json.RawMessage `json:"guestEmail"`
+}
+
+func parseCreateBooking(raw createBookingRaw) (api.CreateBookingRequest, []api.FieldError) {
+	var payload api.CreateBookingRequest
+	var fieldErrors []api.FieldError
+
+	parseString := func(field string, value json.RawMessage, target *string) {
+		if len(value) == 0 {
+			return
+		}
+		if err := json.Unmarshal(value, target); err != nil {
+			fieldErrors = append(fieldErrors, api.FieldError{Field: field, Message: "Некорректное значение поля."})
+		}
+	}
+	parseString("eventTypeId", raw.EventTypeId, &payload.EventTypeId)
+	parseString("guestName", raw.GuestName, &payload.GuestName)
+	parseString("guestEmail", raw.GuestEmail, &payload.GuestEmail)
+
+	if len(raw.StartAt) != 0 {
+		if err := json.Unmarshal(raw.StartAt, &payload.StartAt); err != nil {
+			fieldErrors = append(fieldErrors, api.FieldError{Field: "startAt", Message: "Укажите дату и время в формате RFC 3339."})
+		}
+	}
+
+	return payload, fieldErrors
+}
+
+func validateCreateBooking(payload api.CreateBookingRequest, skip map[string]bool) (bookingInput, []api.FieldError) {
+	var fieldErrors []api.FieldError
+	addError := func(field, message string) {
+		fieldErrors = append(fieldErrors, api.FieldError{Field: field, Message: message})
+	}
+
+	eventTypeID := payload.EventTypeId
+	if !skip["eventTypeId"] {
+		switch {
+		case eventTypeID == "":
+			addError("eventTypeId", "Укажите Тип события.")
+		case utf8.RuneCountInString(eventTypeID) > 64:
+			addError("eventTypeId", "eventTypeId должен содержать не больше 64 символов.")
+		case !eventTypeIDPattern.MatchString(eventTypeID):
+			addError("eventTypeId", "eventTypeId может содержать только строчные латинские буквы, цифры и одиночные дефисы.")
+		}
+	}
+
+	if !skip["startAt"] && payload.StartAt.IsZero() {
+		addError("startAt", "Выберите Слот.")
+	}
+
+	guestName := strings.TrimSpace(payload.GuestName)
+	if !skip["guestName"] {
+		switch {
+		case guestName == "":
+			addError("guestName", "Укажите имя.")
+		case utf8.RuneCountInString(guestName) > 100:
+			addError("guestName", "Имя должно содержать не больше 100 символов.")
+		}
+	}
+
+	guestEmail := strings.TrimSpace(payload.GuestEmail)
+	if !skip["guestEmail"] {
+		switch {
+		case guestEmail == "":
+			addError("guestEmail", "Укажите email.")
+		case utf8.RuneCountInString(guestEmail) > 254:
+			addError("guestEmail", "Email должен содержать не больше 254 символов.")
+		case !isValidEmail(guestEmail):
+			addError("guestEmail", "Укажите корректный email.")
+		}
+	}
+
+	return bookingInput{
+		eventTypeID: eventTypeID,
+		startAt:     payload.StartAt.UTC(),
+		guestName:   guestName,
+		guestEmail:  guestEmail,
+	}, fieldErrors
+}
+
+func isValidEmail(value string) bool {
+	if strings.ContainsAny(value, " \t\r\n") {
+		return false
+	}
+	address, err := mail.ParseAddress(value)
+	if err != nil {
+		return false
+	}
+	return address.Name == "" && address.Address == value
+}
+
 func validateCreateEventType(payload api.CreateEventTypeRequest) (store.CreateEventTypeParams, []api.FieldError) {
 	var fieldErrors []api.FieldError
 	addError := func(field, message string) {
@@ -273,11 +536,16 @@ func New(staticDir string, deps Deps) (http.Handler, error) {
 		Options:              openapi3filter.Options{ExcludeRequestBody: true},
 		ErrorHandlerWithOpts: handleAPIMiddlewareError,
 	})
-	apiHandler := validator(api.Handler(Server{
+	apiHandler := validator(api.HandlerWithOptions(Server{
 		eventTypes:      deps.EventTypes,
 		bookedIntervals: deps.BookedIntervals,
+		bookings:        deps.Bookings,
 		schedule:        schedule,
 		clock:           clock,
+	}, api.ChiServerOptions{
+		ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", validationErrorMessage)
+		},
 	}))
 
 	r := chi.NewRouter()

@@ -1,22 +1,40 @@
 import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
-import { listEventTypes, listSlots, type EventType, type Slot } from '../api'
+import {
+  createBooking,
+  listEventTypes,
+  listSlots,
+  type Booking,
+  type CreateBookingRequest,
+  type EventType,
+  type Slot,
+} from '../api'
 import BookingPage from './BookingPage.vue'
 
 vi.mock('../api', () => ({
+  createBooking: vi.fn(),
   listEventTypes: vi.fn(),
   listSlots: vi.fn(),
 }))
 
-type SdkError = { code: string; message: string }
+type SdkError = {
+  code: string
+  message: string
+  fieldErrors?: Array<{ field: string; message: string }>
+}
 type ListEventTypesResult = { data?: EventType[]; error?: SdkError }
 type ListSlotsResult = { data?: Slot[]; error?: SdkError }
 type ListSlotsOptions = { path: { eventTypeId: string } }
+type CreateBookingOptions = { body: CreateBookingRequest }
+type CreateBookingResult = { data?: Booking; error?: SdkError }
 
 const mockedListEventTypes = listEventTypes as unknown as Mock<() => Promise<ListEventTypesResult>>
 const mockedListSlots = listSlots as unknown as Mock<
   (options: ListSlotsOptions) => Promise<ListSlotsResult>
+>
+const mockedCreateBooking = createBooking as unknown as Mock<
+  (options: CreateBookingOptions) => Promise<CreateBookingResult>
 >
 
 const eventTypeA: EventType = {
@@ -51,6 +69,15 @@ const slotA3: Slot = {
 const slotB1: Slot = {
   startAt: '2026-06-17T06:00:00Z',
   endAt: '2026-06-17T07:00:00Z',
+}
+
+const createdBooking: Booking = {
+  id: '11111111-2222-3333-4444-555555555555',
+  eventType: eventTypeA,
+  guestName: 'Иван',
+  guestEmail: 'guest@example.com',
+  startAt: slotA1.startAt,
+  endAt: slotA1.endAt,
 }
 
 function eventTypesSuccess(data: EventType[]): ListEventTypesResult {
@@ -305,6 +332,191 @@ describe('BookingPage', () => {
 
     expect(wrapper.find('.booking-skeleton__slot').exists()).toBe(false)
     expect(wrapper.findAll('.slot-button')).toHaveLength(1)
+  })
+
+  it('требует Слот, имя и корректный email перед созданием Бронирования', async () => {
+    defaultImplementations()
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await wrapper.get('.booking-form').trigger('submit')
+    expect(mockedCreateBooking).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('Выберите Слот.')
+    expect(wrapper.get('#booking-slot-error').attributes('role')).toBe('alert')
+
+    await wrapper.get(`[data-start-at="${slotA1.startAt}"]`).trigger('click')
+    await wrapper.get('.booking-form').trigger('submit')
+
+    expect(mockedCreateBooking).not.toHaveBeenCalled()
+    expect(wrapper.get('#booking-guest-name-error').text()).toBe('Укажите имя.')
+    expect(wrapper.get('#booking-guest-email-error').text()).toBe('Укажите email.')
+    expect(wrapper.get('#booking-guest-name').attributes('aria-invalid')).toBe('true')
+    expect(wrapper.get('#booking-guest-email').attributes('aria-invalid')).toBe('true')
+
+    await wrapper.get('#booking-guest-name').setValue('   ')
+    await wrapper.get('#booking-guest-email').setValue('not-an-email')
+    await wrapper.get('.booking-form').trigger('submit')
+
+    expect(mockedCreateBooking).not.toHaveBeenCalled()
+    expect(wrapper.get('#booking-guest-name-error').text()).toBe('Укажите имя.')
+    expect(wrapper.get('#booking-guest-email-error').text()).toBe('Укажите корректный email.')
+  })
+
+  it('создаёт Бронирование, исключает повторную отправку и показывает подтверждение', async () => {
+    defaultImplementations()
+    let resolveCreate!: (value: CreateBookingResult) => void
+    mockedCreateBooking.mockReturnValue(
+      new Promise((resolve) => {
+        resolveCreate = resolve
+      }),
+    )
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await wrapper.get(`[data-start-at="${slotA1.startAt}"]`).trigger('click')
+    await wrapper.get('#booking-guest-name').setValue('  Иван  ')
+    await wrapper.get('#booking-guest-email').setValue('  guest@example.com  ')
+    await wrapper.get('.booking-form').trigger('submit')
+    await nextTick()
+
+    expect(mockedCreateBooking).toHaveBeenCalledTimes(1)
+    expect(mockedCreateBooking).toHaveBeenCalledWith({
+      body: {
+        eventTypeId: 'consultation-30',
+        startAt: slotA1.startAt,
+        guestName: 'Иван',
+        guestEmail: 'guest@example.com',
+      },
+    })
+    expect(buttonByText(wrapper, 'Создание…').attributes('disabled')).toBeDefined()
+
+    await wrapper.get('.booking-form').trigger('submit')
+    expect(mockedCreateBooking).toHaveBeenCalledTimes(1)
+
+    resolveCreate({ data: createdBooking })
+    await flushPromises()
+
+    const confirmation = wrapper.get('.booking-confirmation')
+    expect(confirmation.get('h2').text()).toBe('Бронирование подтверждено')
+    expect(confirmation.text()).toContain('Консультация')
+    expect(confirmation.text()).toContain('15 июня 2026, понедельник')
+    expect(confirmation.text()).toContain('09:30–10:00')
+    expect(confirmation.text()).toContain('30 минут')
+    expect(confirmation.text()).toContain('Иван')
+    expect(confirmation.text()).toContain('guest@example.com')
+    expect(confirmation.get('code').text()).toBe('11111111-2222-3333-4444-555555555555')
+    expect(wrapper.find('.booking-page__layout').exists()).toBe(false)
+
+    await buttonByText(wrapper, 'Создать ещё одно Бронирование').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.booking-confirmation').exists()).toBe(false)
+    expect(wrapper.find('.booking-page__layout').exists()).toBe(true)
+    expect((wrapper.get('#booking-guest-name').element as HTMLInputElement).value).toBe('')
+    expect((wrapper.get('#booking-guest-email').element as HTMLInputElement).value).toBe('')
+    expect(mockedListEventTypes).toHaveBeenCalledTimes(2)
+    expect(wrapper.findAll('.slot-button--selected')).toHaveLength(0)
+  })
+
+  it('сохраняет данные и очищает занятый Слот при конфликте SLOT_OCCUPIED', async () => {
+    mockedListEventTypes.mockResolvedValue(eventTypesSuccess([eventTypeA]))
+    mockedListSlots
+      .mockResolvedValueOnce(slotsSuccess([slotA1, slotA2]))
+      .mockResolvedValueOnce(slotsSuccess([slotA2]))
+    mockedCreateBooking.mockResolvedValue({
+      error: { code: 'SLOT_OCCUPIED', message: 'Это время уже занято. Выберите другой Слот.' },
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await wrapper.get(`[data-start-at="${slotA1.startAt}"]`).trigger('click')
+    await wrapper.get('#booking-guest-name').setValue('Иван')
+    await wrapper.get('#booking-guest-email').setValue('guest@example.com')
+    await wrapper.get('.booking-form').trigger('submit')
+    await flushPromises()
+
+    expect(mockedCreateBooking).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('Это время уже занято. Выберите другой Слот.')
+    expect(mockedListSlots).toHaveBeenCalledTimes(2)
+    expect(wrapper.find(`[data-start-at="${slotA1.startAt}"]`).exists()).toBe(false)
+    expect(wrapper.find(`[data-start-at="${slotA2.startAt}"]`).exists()).toBe(true)
+    expect(wrapper.findAll('.slot-button--selected')).toHaveLength(0)
+    expect((wrapper.get('#booking-guest-name').element as HTMLInputElement).value).toBe('Иван')
+    expect((wrapper.get('#booking-guest-email').element as HTMLInputElement).value).toBe(
+      'guest@example.com',
+    )
+    expect(wrapper.get('[data-date="2026-06-15"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.find('.booking-confirmation').exists()).toBe(false)
+
+    await nextTick()
+    expect(mockedCreateBooking).toHaveBeenCalledTimes(1)
+  })
+
+  it('сохраняет данные и предлагает обновить список при SLOT_UNAVAILABLE', async () => {
+    mockedListEventTypes.mockResolvedValue(eventTypesSuccess([eventTypeA]))
+    mockedListSlots
+      .mockResolvedValueOnce(slotsSuccess([slotA1, slotA2]))
+      .mockResolvedValueOnce(slotsSuccess([slotA2]))
+    mockedCreateBooking.mockResolvedValue({
+      error: {
+        code: 'SLOT_UNAVAILABLE',
+        message: 'Выбранный Слот больше недоступен. Обновите список и выберите другое время.',
+      },
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await wrapper.get(`[data-start-at="${slotA1.startAt}"]`).trigger('click')
+    await wrapper.get('#booking-guest-name').setValue('Иван')
+    await wrapper.get('#booking-guest-email').setValue('guest@example.com')
+    await wrapper.get('.booking-form').trigger('submit')
+    await flushPromises()
+
+    expect(mockedCreateBooking).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain(
+      'Выбранный Слот больше недоступен. Обновите список и выберите другое время.',
+    )
+    expect(wrapper.text()).toContain('Обновить список')
+    expect(wrapper.findAll('.slot-button--selected')).toHaveLength(0)
+    expect((wrapper.get('#booking-guest-name').element as HTMLInputElement).value).toBe('Иван')
+    expect((wrapper.get('#booking-guest-email').element as HTMLInputElement).value).toBe(
+      'guest@example.com',
+    )
+
+    await nextTick()
+    expect(mockedCreateBooking).toHaveBeenCalledTimes(1)
+  })
+
+  it('показывает серверные ошибки полей Гостя', async () => {
+    defaultImplementations()
+    mockedCreateBooking.mockResolvedValue({
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Проверьте корректность заполнения полей.',
+        fieldErrors: [
+          { field: 'guestName', message: 'Имя должно содержать не больше 100 символов.' },
+          { field: 'guestEmail', message: 'Укажите корректный email.' },
+        ],
+      },
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await wrapper.get(`[data-start-at="${slotA1.startAt}"]`).trigger('click')
+    await wrapper.get('#booking-guest-name').setValue('Иван')
+    await wrapper.get('#booking-guest-email').setValue('guest@example.com')
+    await wrapper.get('.booking-form').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.get('#booking-guest-name-error').text()).toBe(
+      'Имя должно содержать не больше 100 символов.',
+    )
+    expect(wrapper.get('#booking-guest-email-error').text()).toBe('Укажите корректный email.')
   })
 
   it('выстраивает панели в порядке Тип события → календарь → Слоты', async () => {

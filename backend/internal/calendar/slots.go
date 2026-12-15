@@ -122,6 +122,39 @@ func (s *Schedule) Slots(now time.Time, duration time.Duration, busy []Interval)
 	return slots
 }
 
+// SlotAvailable проверяет, что [startAt, endAt) можно предложить как Слот:
+// начало строго в будущем, интервал целиком внутри Доступности и Окна записи,
+// а начало совпадает с общей 30-минутной сеткой от начала дневной Доступности.
+// Пересечения с существующими Бронированиями проверяет PostgreSQL.
+func (s *Schedule) SlotAvailable(now, startAt, endAt time.Time) bool {
+	if !startAt.Before(endAt) || !startAt.After(now) {
+		return false
+	}
+
+	start := startAt.UTC()
+	end := endAt.UTC()
+	windowStart, windowEnd := s.Window(now)
+	if start.Before(windowStart) || end.After(windowEnd) {
+		return false
+	}
+
+	localStart := start.In(s.location)
+	dayStart := time.Date(localStart.Year(), localStart.Month(), localStart.Day(), 0, 0, 0, 0, s.location)
+	interval, ok := s.availability.IntervalFor(localStart.Weekday())
+	if !ok {
+		return false
+	}
+
+	availabilityStart := dayStart.Add(time.Duration(interval.Start) * time.Minute)
+	availabilityEnd := dayStart.Add(time.Duration(interval.End) * time.Minute)
+	if start.Before(availabilityStart) || end.After(availabilityEnd) {
+		return false
+	}
+
+	offset := start.Sub(availabilityStart)
+	return offset >= 0 && offset%GridStep == 0
+}
+
 func overlapsAny(start, end time.Time, busy []Interval) bool {
 	for _, interval := range busy {
 		if start.Before(interval.EndAt) && interval.StartAt.Before(end) {
