@@ -75,6 +75,12 @@ Docker (один контейнер: API + статика фронтенда):
 
 ```bash
 docker build -t calendar .
+docker run -p 8080:8080 calendar
+```
+
+Без `DATABASE_URL` контейнер запускает встроенный PostgreSQL 17 и применяет миграции при старте. Данные живут внутри контейнера; для постоянного хранения подключите внешнюю базу:
+
+```bash
 docker run -p 8080:8080 -e DATABASE_URL='postgres://calendar:calendar@host.docker.internal:5432/calendar?sslmode=disable' calendar
 ```
 
